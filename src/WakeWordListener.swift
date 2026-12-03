@@ -382,6 +382,10 @@ final class WakeWordListener {
         AXValueGetValue(sVal as! AXValue, .cgSize, &sz)
         let center = CGPoint(x: pt.x + sz.width * 0.5, y: pt.y + sz.height * 0.5)
         let savedLoc = CGEvent(source: nil)?.location
+
+        // Briefly drop floating stage level so Full-Screen Stage Mode never intercepts the click on Muse
+        for w in NSApp.windows { w.level = .normal; w.ignoresMouseEvents = true }
+
         if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
            let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) {
             down.post(tap: .cghidEventTap)
@@ -389,6 +393,9 @@ final class WakeWordListener {
         }
         if let savedLoc, let moveBack = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: savedLoc, mouseButton: .left) {
             moveBack.post(tap: .cghidEventTap)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            for w in NSApp.windows { w.level = .floating }
         }
     }
 
