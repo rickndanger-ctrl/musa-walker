@@ -46,6 +46,7 @@ final class MusaStageView: NSView {
     private var smoothTalkLevel: CGFloat = 0.0
     private var walkPhase: CGFloat = 0.0
     private var isVisibleOnThisScreen = true
+    private var lastSyncAt: Date = Date()
 
     // Micro-animations
     private var animTimer: Timer?
@@ -246,6 +247,7 @@ final class MusaStageView: NSView {
         let size = currentMusaSize()
         let margin = size.width * 0.75
 
+        lastSyncAt = Date()
         isVisibleOnThisScreen = broadcast.isEnabled && (localX >= -margin && localX <= bounds.width + margin)
         backdropLayer.isHidden = !stageMode || !broadcast.isEnabled
         floorLineLayer.isHidden = !stageMode || !broadcast.isEnabled
@@ -306,9 +308,12 @@ final class MusaStageView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        rootLayer.isHidden = !isVisibleOnThisScreen
-        shadowLayer.isHidden = !isVisibleOnThisScreen
-        guard isVisibleOnThisScreen else {
+        // Never leave a frozen ghost Musa on screen if Tailscale/conductor sync drops for > 2s
+        let staleSync = Date().timeIntervalSince(lastSyncAt) > 2.0
+        let shouldShow = isVisibleOnThisScreen && !staleSync
+        rootLayer.isHidden = !shouldShow
+        shadowLayer.isHidden = !shouldShow
+        guard shouldShow else {
             CATransaction.commit()
             return
         }

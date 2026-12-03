@@ -35,6 +35,7 @@ final class FleetSync {
     // Client state
     private var pollTimer: Timer?
     private var pollInFlight = false
+    private var pollStartedAt: Date = .distantPast
     private lazy var urlSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 1.2
@@ -315,8 +316,13 @@ final class FleetSync {
     }
 
     private func pollConductor() {
+        // Self-heal if a URLSession callback ever stalls across laptop sleep or Wi-Fi hiccup
+        if pollInFlight && Date().timeIntervalSince(pollStartedAt) > 2.0 {
+            pollInFlight = false
+        }
         guard !pollInFlight else { return }
         pollInFlight = true
+        pollStartedAt = Date()
 
         let w = Int(screenWidthProvider())
         let callFlag = localCallActive ? 1 : 0
