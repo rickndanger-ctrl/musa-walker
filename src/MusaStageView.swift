@@ -364,29 +364,68 @@ final class MusaStageView: NSView {
 
             switch currentActivity {
             case .cWalk:
-                // Crisp West Coast C-Walk (V-step heel-toe shuffle with low swagger bounce!)
-                let beat = elapsed * 11.5
-                let step = sin(beat)
-                let vStep = sin(beat * 2.0) // crisp double-time heel-toe V-step!
-                let hop = abs(sin(beat)) * smoothEnv
+                // Authentic 8-count 94-BPM West Coast C-Walk (V-Step -> Cross Shuffle -> Heel-Toe Glide -> Low Dip)
+                // Sharp staccato easing so sneakers & hands snap crisply on the beat instead of mushy sine waves!
+                let bpm: CGFloat = 94.0
+                let beatPos = elapsed * (bpm / 60.0) * 2.0 // eighth-note grid
+                let phase8 = beatPos.truncatingRemainder(dividingBy: 8.0)
+                let snap = { (x: CGFloat) -> CGFloat in
+                    let s = sin(x)
+                    return (s >= 0 ? 1 : -1) * pow(abs(s), 0.55)
+                }
 
-                // Sharp alternating V-step sneaker pivots & quick foot lifts
-                legLAngle = (step * 0.34 + vStep * 0.14) * smoothEnv
-                legRAngle = (-step * 0.34 + vStep * 0.14) * smoothEnv
-                legLLift = max(0, sin(beat + 0.4)) * size.height * 0.036 * smoothEnv
-                legRLift = max(0, -sin(beat + 0.4)) * size.height * 0.036 * smoothEnv
+                // Micro-hop right on each eighth-note foot pivot
+                let microHop = pow(abs(sin(beatPos * .pi)), 1.6) * smoothEnv
 
-                // Low-slung West Coast shoulder swagger + relaxed rhythmic arm bounce
-                bodyTilt = (-direction * 0.08 + step * 0.09) * smoothEnv
-                bodyBounce = hop * size.height * 0.022
-                squashX = 1.0 + (0.5 - hop) * 0.045 * smoothEnv
-                squashY = 1.0 - (0.5 - hop) * 0.045 * smoothEnv
-                armLAngle = (-0.28 + step * 0.24) * smoothEnv
-                armRAngle = (0.28 + step * 0.24) * smoothEnv
-                headTilt = (-step * 0.07) * smoothEnv
-                headBob = max(0, -vStep) * size.height * 0.012 * smoothEnv
-                happySquint = Float(0.35 * smoothEnv)
-                mouthOpen = 0.22
+                if phase8 < 2.0 {
+                    // Counts 1-2: Crisp V-Step (sneakers snap wide V-out -> sharp V-in!)
+                    let v = snap(phase8 * .pi)
+                    legLAngle = (-0.36 * v) * smoothEnv
+                    legRAngle = (0.36 * v) * smoothEnv
+                    legLLift = microHop * size.height * 0.032
+                    legRLift = microHop * size.height * 0.032
+                    // Hands pump low at waist/hip opposite the V-step
+                    armLAngle = (-0.18 - 0.28 * abs(v)) * smoothEnv
+                    armRAngle = (0.18 + 0.28 * abs(v)) * smoothEnv
+                    bodyTilt = (0.055 * v) * smoothEnv
+                } else if phase8 < 5.0 {
+                    // Counts 3-5: Alternating Heel-Toe Cross Shuffle (one foot lifts & crosses sharp while the other pivots)
+                    let alt = snap((phase8 - 2.0) * .pi)
+                    legLAngle = (alt * 0.42) * smoothEnv
+                    legRAngle = (-alt * 0.34) * smoothEnv
+                    legLLift = max(0, alt) * size.height * 0.052 * smoothEnv
+                    legRLift = max(0, -alt) * size.height * 0.052 * smoothEnv
+                    // Staccato low West Coast hand pumps alternating with the cross-step
+                    armLAngle = (-0.22 - max(0, -alt) * 0.36 + max(0, alt) * 0.14) * smoothEnv
+                    armRAngle = (0.22 + max(0, alt) * 0.36 - max(0, -alt) * 0.14) * smoothEnv
+                    bodyTilt = (-alt * 0.11 - direction * 0.05) * smoothEnv
+                } else if phase8 < 7.0 {
+                    // Counts 6-7: Double-Time Heel-Toe Side Shuffle Glide
+                    let dbl = snap((phase8 - 5.0) * .pi * 2.0)
+                    legLAngle = (dbl * 0.32) * smoothEnv
+                    legRAngle = (dbl * 0.28) * smoothEnv
+                    legLLift = max(0, dbl) * size.height * 0.040 * smoothEnv
+                    legRLift = max(0, -dbl) * size.height * 0.040 * smoothEnv
+                    armLAngle = (-0.32 + dbl * 0.22) * smoothEnv
+                    armRAngle = (0.32 + dbl * 0.22) * smoothEnv
+                    bodyTilt = (-direction * 0.10 + dbl * 0.06) * smoothEnv
+                } else {
+                    // Count 8: Low-slung swagger dip & confident head nod
+                    let dip = sin((phase8 - 7.0) * .pi) * smoothEnv
+                    legLAngle = -0.26 * dip
+                    legRAngle = 0.26 * dip
+                    armLAngle = -0.44 * dip
+                    armRAngle = 0.44 * dip
+                    bodyTilt = (-direction * 0.08) * dip
+                    squashX = 1.0 + dip * 0.075
+                    squashY = 1.0 - dip * 0.085
+                }
+
+                bodyBounce = microHop * size.height * 0.024
+                headTilt = (-bodyTilt * 0.65) * smoothEnv
+                headBob = max(0, -sin(beatPos * .pi)) * size.height * 0.015 * smoothEnv
+                happySquint = Float(0.32 * smoothEnv)
+                mouthOpen = 0.20
 
             case .wave:
                 // Friendly watch-hand wave + warm smile
