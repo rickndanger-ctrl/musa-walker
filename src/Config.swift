@@ -10,6 +10,7 @@ struct MusaConfig: Codable {
     var walkSpeed: Double      // points per second (e.g. 170)
     var heightFraction: Double // fraction of screen height in overlay mode (0.28..0.82)
     var stageMode: Bool        // false = transparent overlay, true = solid studio stage
+    var wakeWordEnabled: Bool? // per-device "Hey Musa" always-on listener toggle
 
     static var configURL: URL {
         let dir = FileManager.default.homeDirectoryForCurrentUser

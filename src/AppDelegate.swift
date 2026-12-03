@@ -7,11 +7,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stageView: MusaStageView!
     private var voiceMonitor: VoiceMonitor!
     private var fleetSync: FleetSync!
+    private var wakeWordListener: WakeWordListener!
 
     // Menu bar
     private var statusItem: NSStatusItem!
     private var statusHeaderItem: NSMenuItem!
     private var powerToggleItem: NSMenuItem!
+    private var wakeWordItem: NSMenuItem!
     private var callToggleItem: NSMenuItem!
     private var museOnlyItem: NSMenuItem!
     private var autoHideMuseItem: NSMenuItem!
@@ -40,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        wakeWordListener?.setEnabled(false)
         voiceMonitor?.stop()
         fleetSync?.stop()
     }
@@ -106,6 +109,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         powerToggleItem = NSMenuItem(title: "Turn Musa Off (⌘⇧H)", action: #selector(togglePower), keyEquivalent: "")
         powerToggleItem.target = self
         menu.addItem(powerToggleItem)
+
+        wakeWordItem = NSMenuItem(title: "\"Hey Musa\" Wake Word (Always-On)", action: #selector(toggleWakeWord), keyEquivalent: "")
+        wakeWordItem.target = self
+        wakeWordItem.state = (config.wakeWordEnabled ?? false) ? .on : .off
+        menu.addItem(wakeWordItem)
 
         callToggleItem = NSMenuItem(title: "Test Talk / Call Mode (⌘⇧M)", action: #selector(toggleCallMode), keyEquivalent: "")
         callToggleItem.target = self
@@ -189,11 +197,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         voiceMonitor = VoiceMonitor(httpPort: config.httpPort)
         voiceMonitor.onStateChange = { [weak self] callActive, talkLevel, _ in
             self?.fleetSync.updateLocalCall(active: callActive, talkLevel: talkLevel)
+            self?.wakeWordListener?.setCallInProgress(callActive)
             if let self {
                 self.audioCaptureItem.state = self.voiceMonitor.isAudioCaptureActive ? .on : .off
             }
         }
         voiceMonitor.start()
+
+        wakeWordListener = WakeWordListener()
+        wakeWordListener.onStatusChange = { [weak self] _, statusText in
+            guard let self else { return }
+            self.wakeWordItem.state = self.wakeWordListener.isEnabled ? .on : .off
+            self.wakeWordItem.title = self.wakeWordListener.isEnabled
+                ? "\"Hey Musa\" Wake Word (\(statusText))"
+                : "\"Hey Musa\" Wake Word (Off)"
+        }
+        if config.wakeWordEnabled == true {
+            wakeWordListener.setEnabled(true)
+        }
     }
 
     private func refreshMenuStatus(_ b: SyncBroadcast) {
@@ -221,6 +242,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePower() {
         fleetSync.toggleEnabled()
+    }
+
+    @objc private func toggleWakeWord() {
+        let next = !(config.wakeWordEnabled ?? false)
+        config.wakeWordEnabled = next
+        config.save()
+        wakeWordItem.state = next ? .on : .off
+        wakeWordListener.setEnabled(next)
     }
 
     @objc private func toggleCallMode() {

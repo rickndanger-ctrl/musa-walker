@@ -50,6 +50,10 @@ cat > "$CONTENTS/Info.plist" << PLIST
     </dict>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Listen to voice-agent audio locally so Musa lip-syncs in real time during calls.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Listen locally for the "Hey Musa" wake word when Always-On Wake Word is enabled.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Recognize the "Hey Musa" wake word on-device to start a Muse voice call.</string>
 </dict>
 </plist>
 PLIST
@@ -60,10 +64,12 @@ swiftc -O \
     -framework CoreAudio \
     -framework ScreenCaptureKit \
     -framework AVFoundation \
+    -framework Speech \
     -framework CoreMedia \
     -framework Network \
     "$ROOT/src/Config.swift" \
     "$ROOT/src/VoiceMonitor.swift" \
+    "$ROOT/src/WakeWordListener.swift" \
     "$ROOT/src/FleetSync.swift" \
     "$ROOT/src/MusaStageView.swift" \
     "$ROOT/src/AppDelegate.swift" \

@@ -1,0 +1,285 @@
+import Foundation
+import AppKit
+import AVFoundation
+import Speech
+import ApplicationServices
+
+/// Always-on, 100% on-device "Hey Musa" wake-word listener using Apple's Speech.framework + AVAudioEngine.
+/// Automatically rolls sessions every 45s to stay active indefinitely, pauses cleanly while a Muse call is
+/// in progress, and triggers Meta Muse's "Call your assistant" button on wake.
+final class WakeWordListener {
+    var onWakeTriggered: (() -> Void)?
+    var onStatusChange: ((_ active: Bool, _ statusText: String) -> Void)?
+
+    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private let audioEngine = AVAudioEngine()
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var restartTimer: Timer?
+
+    private var userEnabled = false
+    private var callInProgress = false
+    private var lastTriggerTime: Date = .distantPast
+    private var isListening = false
+
+    // Phonetic variants Apple Speech may transcribe for "Hey Musa"
+    private let wakePhrases = [
+        "hey musa", "hey moose", "hey muse", "hey moosa",
+        "hey musah", "hey mews", "hey muca", "ok musa",
+        "okay musa", "hey moussa", "hey muso"
+    ]
+
+    var isEnabled: Bool { userEnabled }
+    var isActivelyListening: Bool { isListening }
+
+    func setEnabled(_ enabled: Bool) {
+        userEnabled = enabled
+        if enabled {
+            requestPermissionsAndStart()
+        } else {
+            stopListening()
+            onStatusChange?(false, "Off")
+        }
+    }
+
+    func setCallInProgress(_ inCall: Bool) {
+        guard inCall != callInProgress else { return }
+        callInProgress = inCall
+        guard userEnabled else { return }
+        if inCall {
+            stopListening()
+            onStatusChange?(false, "Paused (On Call)")
+        } else {
+            // Resume 1.5s after call ends so mic settles cleanly
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.userEnabled, !self.callInProgress else { return }
+                self.startListeningSession()
+            }
+        }
+    }
+
+    // MARK: - Permissions
+
+    private func requestPermissionsAndStart() {
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] micGranted in
+            guard let self else { return }
+            guard micGranted else {
+                DispatchQueue.main.async {
+                    self.userEnabled = false
+                    self.onStatusChange?(false, "Mic Denied")
+                }
+                return
+            }
+            SFSpeechRecognizer.requestAuthorization { status in
+                DispatchQueue.main.async {
+                    guard status == .authorized else {
+                        self.userEnabled = false
+                        self.onStatusChange?(false, "Speech Denied")
+                        return
+                    }
+                    if self.userEnabled && !self.callInProgress {
+                        self.startListeningSession()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Recognition Loop
+
+    private func startListeningSession() {
+        stopListening()
+        guard userEnabled, !callInProgress else { return }
+        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
+            onStatusChange?(false, "Recognizer Unavailable")
+            return
+        }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        self.recognitionRequest = request
+
+        let inputNode = audioEngine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 && format.channelCount > 0 else {
+            onStatusChange?(false, "No Mic Input")
+            return
+        }
+
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.recognitionRequest?.append(buffer)
+        }
+
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+        } catch {
+            onStatusChange?(false, "Audio Engine Error")
+            return
+        }
+
+        isListening = true
+        onStatusChange?(true, "Listening for \"Hey Musa\"")
+
+        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            guard let self else { return }
+            if let result {
+                let text = result.bestTranscription.formattedString.lowercased()
+                if self.matchesWakeWord(text) {
+                    self.handleWakeDetected()
+                    return
+                }
+            }
+            if error != nil || (result?.isFinal ?? false) {
+                DispatchQueue.main.async {
+                    if self.userEnabled && !self.callInProgress && self.isListening {
+                        // Brief backoff before rolling to a fresh session
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                            guard let self, self.userEnabled, !self.callInProgress else { return }
+                            self.startListeningSession()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Roll session cleanly every 45s before Apple's 60s limit
+        restartTimer = Timer.scheduledTimer(withTimeInterval: 45.0, repeats: false) { [weak self] _ in
+            guard let self, self.userEnabled, !self.callInProgress else { return }
+            self.startListeningSession()
+        }
+    }
+
+    private func stopListening() {
+        restartTimer?.invalidate()
+        restartTimer = nil
+        isListening = false
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        recognitionRequest?.endAudio()
+        recognitionRequest = nil
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+    }
+
+    private func matchesWakeWord(_ transcript: String) -> Bool {
+        // Check only the tail of the rolling transcript so old words don't re-trigger
+        let tail = String(transcript.suffix(48))
+        return wakePhrases.contains { tail.contains($0) }
+    }
+
+    private func handleWakeDetected() {
+        let now = Date()
+        guard now.timeIntervalSince(lastTriggerTime) > 4.0 else { return }
+        lastTriggerTime = now
+
+        DispatchQueue.main.async {
+            self.stopListening()
+            NSSound(named: NSSound.Name("Tink"))?.play()
+            self.onStatusChange?(true, "Starting Muse Call...")
+            self.onWakeTriggered?()
+            self.startMuseVoiceCall()
+
+            // If AmbientPanel hasn't taken over after 5s, resume listening automatically
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+                guard let self, self.userEnabled, !self.callInProgress, !self.isListening else { return }
+                self.startListeningSession()
+            }
+        }
+    }
+
+    // MARK: - Trigger Meta Muse Call ("Call your assistant")
+
+    private func startMuseVoiceCall() {
+        // 1. Ensure Muse.app is running
+        let running = NSWorkspace.shared.runningApplications.first {
+            $0.bundleIdentifier == "com.meta.endo" || $0.localizedName?.lowercased() == "muse"
+        }
+        if running == nil {
+            let museURL = URL(fileURLWithPath: "/Applications/Muse.app")
+            NSWorkspace.shared.openApplication(at: museURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    self.pressMuseCallButton()
+                }
+            }
+            return
+        }
+
+        if let app = running {
+            if app.isHidden { app.unhide() }
+            // Un-minimize Muse main window briefly if needed so Accessibility can press the call button
+            pressMuseCallButton()
+        }
+    }
+
+    private func pressMuseCallButton() {
+        guard AXIsProcessTrusted() else { return }
+        guard let museApp = NSWorkspace.shared.runningApplications.first(where: {
+            $0.bundleIdentifier == "com.meta.endo" || $0.localizedName?.lowercased() == "muse"
+        }) else { return }
+
+        let axApp = AXUIElementCreateApplication(museApp.processIdentifier)
+        var windowsRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+              let windows = windowsRef as? [AXUIElement] else { return }
+
+        // If AmbientPanel is already open, call is already active!
+        for win in windows {
+            var titleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
+               (titleRef as? String) == "AmbientPanel" {
+                return
+            }
+        }
+
+        // Un-minimize main Muse window if minimized so its UI tree is pressable
+        for win in windows {
+            AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            for win in windows {
+                if let btn = self.findCallButton(in: win, depth: 0) {
+                    AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                    return
+                }
+            }
+        }
+    }
+
+    private func findCallButton(in element: AXUIElement, depth: Int) -> AXUIElement? {
+        guard depth < 12 else { return nil }
+
+        var roleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+           (roleRef as? String) == "AXButton" {
+            var titleRef: CFTypeRef?
+            var descRef: CFTypeRef?
+            let title = (AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleRef) == .success)
+                ? (titleRef as? String ?? "") : ""
+            let desc = (AXUIElementCopyAttributeValue(element, kAXDescriptionAttribute as CFString, &descRef) == .success)
+                ? (descRef as? String ?? "") : ""
+            if title.localizedCaseInsensitiveContains("Call your assistant") ||
+               desc.localizedCaseInsensitiveContains("Call your assistant") {
+                return element
+            }
+        }
+
+        var childrenRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+           let children = childrenRef as? [AXUIElement] {
+            for child in children {
+                if let found = findCallButton(in: child, depth: depth + 1) {
+                    return found
+                }
+            }
+        }
+        return nil
+    }
+}
