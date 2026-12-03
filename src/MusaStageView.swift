@@ -469,6 +469,42 @@ final class MusaStageView: NSView {
                 happySquint = Float(0.32 * smoothEnv)
                 mouthOpen = 0.20
 
+            case .dustShoes:
+                // Iconic C-Walk sneaker dust-off: bends down, brushes off left New Balance twice, then right New Balance twice!
+                if activityProgress < 0.48 {
+                    let t = activityProgress / 0.48
+                    let bend = sin(t * .pi)
+                    let brush = sin(t * .pi * 5.0) // 2.5 crisp brush swipes across shoe
+                    squashX = 1.0 + bend * 0.065
+                    squashY = 1.0 - bend * 0.14
+                    bodyTilt = -0.18 * bend
+                    headTilt = 0.22 * bend
+                    legLLift = bend * size.height * 0.042
+                    legLAngle = 0.18 * bend
+                    // Reach down and swipe across left sneaker
+                    armLAngle = (0.35 + brush * 0.28) * bend
+                    armRAngle = (-0.52 + brush * 0.26) * bend
+                    mouthOpen = 0.16
+                } else if activityProgress < 0.96 {
+                    let t = (activityProgress - 0.48) / 0.48
+                    let bend = sin(t * .pi)
+                    let brush = sin(t * .pi * 5.0)
+                    squashX = 1.0 + bend * 0.065
+                    squashY = 1.0 - bend * 0.14
+                    bodyTilt = 0.18 * bend
+                    headTilt = -0.22 * bend
+                    legRLift = bend * size.height * 0.042
+                    legRAngle = -0.18 * bend
+                    // Reach down and swipe across right sneaker
+                    armRAngle = (-0.35 - brush * 0.28) * bend
+                    armLAngle = (0.52 - brush * 0.26) * bend
+                    mouthOpen = 0.16
+                } else {
+                    // Stand tall with confident nod
+                    happySquint = 0.45
+                    mouthOpen = 0.24
+                }
+
             case .wave:
                 // Friendly watch-hand wave + warm smile
                 armRAngle = (0.85 + sin(elapsed * 14.0) * 0.22) * smoothEnv

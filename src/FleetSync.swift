@@ -27,9 +27,9 @@ final class FleetSync {
     private var activityDuration: Double = 6.5
     private var walkUntilNextActivity: Double = 9.0
     private var activityRotationIndex: Int = 0
-    // C-Walking is Musa's main form of transportation; pauses are ONLY chill non-dance gestures!
+    // C-Walking is Musa's main form of transportation; pauses are ONLY chill non-dance moves + iconic shoe dust-off!
     private let activityCycle: [MusaActivity] = [
-        .watchCheck, .wave, .stretch, .shrug, .lookAround
+        .dustShoes, .watchCheck, .wave, .dustShoes, .stretch, .shrug, .lookAround
     ]
 
     // Client state
