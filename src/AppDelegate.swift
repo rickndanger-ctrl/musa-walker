@@ -278,9 +278,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let windows = windowsRef as? [AXUIElement], !windows.isEmpty else { return }
 
+        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
         if tuck {
             for win in windows {
-                AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                var titleRef: CFTypeRef?
+                var title = ""
+                if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
+                   let t = titleRef as? String {
+                    title = t
+                }
+                if title == "AmbientPanel" {
+                    // Slide the small 300x288 native call panel off to the bottom-right corner AND try minimizing
+                    var offPt = CGPoint(x: screen.width - 2, y: screen.height - 2)
+                    if let axVal = AXValueCreate(.cgPoint, &offPt) {
+                        AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, axVal)
+                    }
+                    AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                } else {
+                    AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                }
             }
             museWindowsTucked = true
         } else if museWindowsTucked {

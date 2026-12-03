@@ -47,6 +47,7 @@ final class VoiceMonitor: NSObject {
     // Natural cadence for manual demo mode
     private var syntheticPhase: Double = 0.0
     private var tickCounter = 0
+    private var lastCallWindowOpen = false
 
     init(httpPort: UInt16) {
         self.httpPort = httpPort
@@ -149,6 +150,22 @@ final class VoiceMonitor: NSObject {
         }
     }
 
+    /// Detects Meta Muse's live voice-call popup window ("AmbientPanel") via CGWindowList
+    /// so Musa immediately stops & listens the instant a Muse call opens — even before anyone speaks!
+    private func isMuseCallWindowOpen() -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for w in list {
+            let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
+            let name = (w[kCGWindowName as String] as? String) ?? ""
+            if owner == "muse" && name == "AmbientPanel" {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - Tick (30Hz)
 
     private func tick() {
@@ -166,17 +183,17 @@ final class VoiceMonitor: NSObject {
         }
 
         let now = Date()
-        // Hold conversational call state for 5.0 seconds after Muse's last spoken syllable
-        // so Musa stays stopped and listens while Rick replies!
         let museRecentlySpoke = capturedMuseApp && now.timeIntervalSince(lastVoiceSpokeTime) < 5.0
+        let museCallWindow = (tickCounter % 10 == 0) ? isMuseCallWindowOpen() : lastCallWindowOpen
+        lastCallWindowOpen = museCallWindow
 
         let callActive: Bool
         if manualCallActive || externalCallActive {
             callActive = true
         } else if museOnlyMode {
-            callActive = museRecentlySpoke
+            callActive = museCallWindow || museRecentlySpoke
         } else {
-            callActive = micActive || (audioCaptureRunning && now.timeIntervalSince(lastVoiceSpokeTime) < 3.0)
+            callActive = micActive || museCallWindow || (audioCaptureRunning && now.timeIntervalSince(lastVoiceSpokeTime) < 3.0)
         }
 
         let source: String
