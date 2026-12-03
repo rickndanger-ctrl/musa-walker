@@ -152,28 +152,50 @@ final class VoiceMonitor: NSObject {
         }
     }
 
-    /// Detects Meta Muse's live voice-call popup window ("AmbientPanel" or compact floating call window < 480px wide)
-    /// via CGWindowList so Musa immediately stops & listens the instant a Muse call opens!
+    /// Detects a REAL active Meta Muse voice call (zero false positives from popovers/settings windows):
+    /// checks for "AmbientPanel" OR (via AX when trusted) an "End call" / "Cancel voice call" button in Muse.
     private func isMuseCallWindowOpen() -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return false
-        }
-        var museWindowCount = 0
-        for w in list {
-            let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
-            guard owner == "muse" else { continue }
-            let name = (w[kCGWindowName as String] as? String) ?? ""
-            if name == "AmbientPanel" { return true }
-            if let bounds = w[kCGWindowBounds as String] as? [String: Any],
-               let width = bounds["Width"] as? Double,
-               let height = bounds["Height"] as? Double,
-               width >= 150 && height >= 150 {
-                museWindowCount += 1
-                // Compact floating call panel (e.g. 262x378 or 300x288)
-                if width < 460 && height < 520 { return true }
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for w in list {
+                let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
+                let name = (w[kCGWindowName as String] as? String) ?? ""
+                if owner == "muse" && name == "AmbientPanel" { return true }
             }
         }
-        return museWindowCount >= 2
+        guard AXIsProcessTrusted(),
+              let museApp = NSWorkspace.shared.runningApplications.first(where: {
+                  $0.bundleIdentifier == "com.meta.endo" || $0.localizedName?.lowercased() == "muse"
+              }) else { return false }
+
+        let axApp = AXUIElementCreateApplication(museApp.processIdentifier)
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
+              let wins = ref as? [AXUIElement] else { return false }
+        for w in wins {
+            if hasActiveCallButton(in: w, depth: 0) { return true }
+        }
+        return false
+    }
+
+    private func hasActiveCallButton(in el: AXUIElement, depth: Int) -> Bool {
+        guard depth < 14 else { return false }
+        var roleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef) == .success,
+           (roleRef as? String) == "AXButton" {
+            var tRef: CFTypeRef?; var dRef: CFTypeRef?
+            let t = (AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &tRef) == .success) ? (tRef as? String ?? "") : ""
+            let d = (AXUIElementCopyAttributeValue(el, kAXDescriptionAttribute as CFString, &dRef) == .success) ? (dRef as? String ?? "") : ""
+            let low = (t + " " + d).lowercased()
+            if low.contains("end call") || low.contains("cancel voice call") { return true }
+        }
+        var chRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+           let children = chRef as? [AXUIElement] {
+            for c in children {
+                if hasActiveCallButton(in: c, depth: depth + 1) { return true }
+            }
+        }
+        return false
     }
 
     // MARK: - Tick (30Hz)
@@ -194,7 +216,7 @@ final class VoiceMonitor: NSObject {
 
         let now = Date()
         let museRecentlySpoke = capturedMuseApp && now.timeIntervalSince(lastVoiceSpokeTime) < 5.0
-        let museCallWindow = (tickCounter % 10 == 0) ? isMuseCallWindowOpen() : lastCallWindowOpen
+        let museCallWindow = (tickCounter % 30 == 0) ? isMuseCallWindowOpen() : lastCallWindowOpen
         lastCallWindowOpen = museCallWindow
 
         let callActive: Bool
