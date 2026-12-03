@@ -21,12 +21,17 @@ final class WakeWordListener {
     private var callInProgress = false
     private var lastTriggerTime: Date = .distantPast
     private var isListening = false
+    private(set) var lastStatusText: String = "Off"
+    private(set) var lastTranscript: String = ""
+    private(set) var lastError: String = ""
 
-    // Phonetic variants Apple Speech may transcribe for "Hey Musa"
+    // Broad phonetic variants Apple Speech transcribes for "Hey Musa" / "Hey Muse"
     private let wakePhrases = [
         "hey musa", "hey moose", "hey muse", "hey moosa",
         "hey musah", "hey mews", "hey muca", "ok musa",
-        "okay musa", "hey moussa", "hey muso"
+        "okay musa", "hey moussa", "hey muso", "hey music",
+        "hey mesa", "hey missa", "hey news", "hey mrs",
+        "a musa", "hey moos", "musa"
     ]
 
     var isEnabled: Bool { userEnabled }
@@ -97,15 +102,15 @@ final class WakeWordListener {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
+        // Let macOS use on-device when available without hard-failing if the offline pack isn't loaded
+        request.requiresOnDeviceRecognition = false
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0 && format.channelCount > 0 else {
-            onStatusChange?(false, "No Mic Input")
+            lastStatusText = "No Mic Input"
+            onStatusChange?(false, lastStatusText)
             return
         }
 
@@ -118,26 +123,34 @@ final class WakeWordListener {
         do {
             try audioEngine.start()
         } catch {
-            onStatusChange?(false, "Audio Engine Error")
+            lastError = error.localizedDescription
+            lastStatusText = "Audio Engine Error"
+            onStatusChange?(false, lastStatusText)
             return
         }
 
         isListening = true
+        lastError = ""
+        lastStatusText = "Listening"
         onStatusChange?(true, "Listening for \"Hey Musa\"")
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self else { return }
             if let result {
                 let text = result.bestTranscription.formattedString.lowercased()
+                self.lastTranscript = String(text.suffix(64))
                 if self.matchesWakeWord(text) {
                     self.handleWakeDetected()
                     return
                 }
             }
+            if let error {
+                self.lastError = error.localizedDescription
+            }
             if error != nil || (result?.isFinal ?? false) {
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
                     if self.userEnabled && !self.callInProgress && self.isListening {
-                        // Brief backoff before rolling to a fresh session
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                             guard let self, self.userEnabled, !self.callInProgress else { return }
                             self.startListeningSession()

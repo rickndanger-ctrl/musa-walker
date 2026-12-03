@@ -205,6 +205,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         voiceMonitor.start()
 
         wakeWordListener = WakeWordListener()
+        voiceMonitor.extraStatusProvider = { [weak self] in
+            guard let w = self?.wakeWordListener else { return "" }
+            let st = w.lastStatusText.replacingOccurrences(of: "\"", with: "'")
+            let tr = w.lastTranscript.replacingOccurrences(of: "\"", with: "'")
+            let er = w.lastError.replacingOccurrences(of: "\"", with: "'")
+            return ",\"wakeEnabled\":\(w.isEnabled),\"wakeListening\":\(w.isActivelyListening),\"wakeStatus\":\"\(st)\",\"wakeHeard\":\"\(tr)\",\"wakeErr\":\"\(er)\""
+        }
         wakeWordListener.onStatusChange = { [weak self] _, statusText in
             guard let self else { return }
             self.wakeWordItem.state = self.wakeWordListener.isEnabled ? .on : .off

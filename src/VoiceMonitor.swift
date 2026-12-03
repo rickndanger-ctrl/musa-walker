@@ -11,6 +11,7 @@ import Network
 /// Also supports a manual toggle, local HTTP trigger API (:47778), and optional "Any Voice Call" mode.
 final class VoiceMonitor: NSObject {
     var onStateChange: ((_ callActive: Bool, _ talkLevel: Double, _ source: String) -> Void)?
+    var extraStatusProvider: (() -> String)?
 
     /// When true (default), only Meta Muse (com.meta.endo) audio/calls trigger Musa.
     /// When false, any active microphone + system audio triggers Musa.
@@ -328,7 +329,8 @@ final class VoiceMonitor: NSObject {
                             let ax = AXIsProcessTrusted()
                             let museRun = self.isMuseAppRunning()
                             let errSafe = self.lastAudioError.replacingOccurrences(of: "\"", with: "'")
-                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"err\":\"\(errSafe)\"}\n"
+                            let extra = self.extraStatusProvider?() ?? ""
+                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"err\":\"\(errSafe)\"\(extra)}\n"
                         }
                         let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                         conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in
