@@ -263,15 +263,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastWasOnCall = onCallHere
     }
 
-    /// Slides ALL Muse.app windows (including the small floating call screen) off to the bottom-right corner
-    /// without calling app.hide() — keeps iOS/Catalyst Muse 100% active so live voice calls NEVER drop!
+    /// Minimizes ALL Muse.app windows into the Dock via AXMinimized (keeps the app awake so calls stay live
+    /// without leaving any box on screen, and avoids macOS clamping off-screen window coordinates!).
     private func tuckNativeMuseWindows(_ tuck: Bool) {
         guard AXIsProcessTrusted() else { return }
         guard let museApp = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleIdentifier == "com.meta.endo" || $0.localizedName?.lowercased() == "muse"
         }) else { return }
 
-        // Always make sure Muse.app itself is NOT hidden (hiding can drop Catalyst voice calls)
         if museApp.isHidden { museApp.unhide() }
 
         let axApp = AXUIElementCreateApplication(museApp.processIdentifier)
@@ -279,34 +278,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let windows = windowsRef as? [AXUIElement], !windows.isEmpty else { return }
 
-        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
-
         if tuck {
-            if !museWindowsTucked {
-                savedMuseWindowPositions = windows.map { win in
-                    var posRef: CFTypeRef?
-                    var pt = CGPoint(x: 24, y: 54)
-                    if AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posRef) == .success,
-                       let val = posRef {
-                        AXValueGetValue(val as! AXValue, .cgPoint, &pt)
-                    }
-                    return pt
-                }
-            }
-            // Tuck every Muse window (main + small call popup) to bottom-right off-screen sliver
-            var offPt = CGPoint(x: screen.width - 4, y: screen.height - 4)
-            if let axVal = AXValueCreate(.cgPoint, &offPt) {
-                for win in windows {
-                    AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, axVal)
-                }
+            for win in windows {
+                AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             }
             museWindowsTucked = true
         } else if museWindowsTucked {
-            for (idx, win) in windows.enumerated() {
-                var restorePt = idx < savedMuseWindowPositions.count ? savedMuseWindowPositions[idx] : CGPoint(x: 24, y: 54)
-                if let axVal = AXValueCreate(.cgPoint, &restorePt) {
-                    AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, axVal)
-                }
+            for win in windows {
+                AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
             }
             museWindowsTucked = false
         }

@@ -308,9 +308,10 @@ final class VoiceMonitor: NSObject {
                             }
                         } else if path.hasPrefix("/status") {
                             let pre = CGPreflightScreenCaptureAccess()
+                            let ax = AXIsProcessTrusted()
                             let museRun = self.isMuseAppRunning()
                             let errSafe = self.lastAudioError.replacingOccurrences(of: "\"", with: "'")
-                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"err\":\"\(errSafe)\"}\n"
+                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"err\":\"\(errSafe)\"}\n"
                         }
                         let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                         conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in
