@@ -501,11 +501,17 @@ final class WakeWordListener: NSObject {
                 }
             }
 
-            if !clickedInitial || attemptsLeft == 9 || attemptsLeft == 4 {
+            if !clickedInitial || attemptsLeft == 7 {
                 for win in freshWindows {
                     AXUIElementPerformAction(win, kAXRaiseAction as CFString)
                     if let btn = self.findButton(in: win, matching: ["call your assistant"], depth: 0) {
-                        self.clickElementCenter(btn)
+                        // First try clean native AXPress only (never double-fire AXPress + CGEvent together!);
+                        // only fall back to a paced CGEvent click on retry if AXPress didn't open the call.
+                        if !clickedInitial {
+                            AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                        } else {
+                            self.clickElementCenter(btn)
+                        }
                         self.attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: true, attemptsLeft: attemptsLeft - 1)
                         return
                     }
@@ -520,10 +526,14 @@ final class WakeWordListener: NSObject {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
               let wins = ref as? [AXUIElement] else { return false }
+        if wins.count >= 2 { return true }
         for w in wins {
             var tRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &tRef) == .success,
                (tRef as? String) == "AmbientPanel" {
+                return true
+            }
+            if findButton(in: w, matching: ["end call", "cancel voice call"], depth: 0) != nil {
                 return true
             }
         }
@@ -531,9 +541,6 @@ final class WakeWordListener: NSObject {
     }
 
     private func clickElementCenter(_ el: AXUIElement) {
-        // Also try native AXPress first (works even mid-transition on Catalyst buttons)
-        AXUIElementPerformAction(el, kAXPressAction as CFString)
-
         var posRef: CFTypeRef?
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success,

@@ -152,20 +152,28 @@ final class VoiceMonitor: NSObject {
         }
     }
 
-    /// Detects Meta Muse's live voice-call popup window ("AmbientPanel") via CGWindowList
-    /// so Musa immediately stops & listens the instant a Muse call opens — even before anyone speaks!
+    /// Detects Meta Muse's live voice-call popup window ("AmbientPanel" or compact floating call window < 480px wide)
+    /// via CGWindowList so Musa immediately stops & listens the instant a Muse call opens!
     private func isMuseCallWindowOpen() -> Bool {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
+        var museWindowCount = 0
         for w in list {
             let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
+            guard owner == "muse" else { continue }
             let name = (w[kCGWindowName as String] as? String) ?? ""
-            if owner == "muse" && name == "AmbientPanel" {
-                return true
+            if name == "AmbientPanel" { return true }
+            if let bounds = w[kCGWindowBounds as String] as? [String: Any],
+               let width = bounds["Width"] as? Double,
+               let height = bounds["Height"] as? Double,
+               width >= 150 && height >= 150 {
+                museWindowCount += 1
+                // Compact floating call panel (e.g. 262x378 or 300x288)
+                if width < 460 && height < 520 { return true }
             }
         }
-        return false
+        return museWindowCount >= 2
     }
 
     // MARK: - Tick (30Hz)
