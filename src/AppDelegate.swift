@@ -212,7 +212,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let st = w.lastStatusText.replacingOccurrences(of: "\"", with: "'")
             let tr = w.lastTranscript.replacingOccurrences(of: "\"", with: "'")
             let er = w.lastError.replacingOccurrences(of: "\"", with: "'")
-            return ",\"wakeEnabled\":\(w.isEnabled),\"wakeListening\":\(w.isActivelyListening),\"wakeStatus\":\"\(st)\",\"wakeHeard\":\"\(tr)\",\"wakeErr\":\"\(er)\""
+            let bk = w.backendUsed
+            let rms = String(format: "%.4f", w.lastMicRMS)
+            return ",\"wakeEnabled\":\(w.isEnabled),\"wakeListening\":\(w.isActivelyListening),\"wakeBackend\":\"\(bk)\",\"micRMS\":\(rms),\"wakeStatus\":\"\(st)\",\"wakeHeard\":\"\(tr)\",\"wakeErr\":\"\(er)\""
         }
         wakeWordListener.onWakeTriggered = { [weak self] in
             // Pause auto-tucking for 3.5s while WakeWordListener brings up Muse and clicks Call (prevents window wrestling!)

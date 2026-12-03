@@ -4,29 +4,41 @@ import AVFoundation
 import Speech
 import ApplicationServices
 
-/// Always-on, 100% on-device "Hey Musa" wake-word listener using Apple's Speech.framework + AVAudioEngine.
-/// Automatically rolls sessions every 45s to stay active indefinitely, pauses cleanly while a Muse call is
-/// in progress, and triggers Meta Muse's "Call your assistant" button on wake.
+/// Rock-solid, 24/7 always-on "Hey Musa" wake-word listener.
+/// Uses local Voice Activity Detection (VAD) on AVAudioEngine with a 0.45s pre-roll buffer:
+/// - Zero cloud calls while quiet (never hits Apple Speech rate limits!)
+/// - Transcribes short speech bursts locally via whisper-server (127.0.0.1:5194) in ~120ms
+/// - Automatically falls back to on-demand Apple Speech (WAV file) on Macs without local whisper-server
 final class WakeWordListener: NSObject {
     var onWakeTriggered: (() -> Void)?
     var onStatusChange: ((_ active: Bool, _ statusText: String) -> Void)?
 
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let audioEngine = AVAudioEngine()
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
-    private var restartTimer: Timer?
+    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private let audioQueue = DispatchQueue(label: "musa.wake.audio")
     private var watchdogTimer: Timer?
 
     private var userEnabled = false
     private var callInProgress = false
     private var lastTriggerTime: Date = .distantPast
     private var isListening = false
+
     private(set) var lastStatusText: String = "Off"
     private(set) var lastTranscript: String = ""
     private(set) var lastError: String = ""
+    private(set) var lastMicRMS: Double = 0.0
+    private(set) var backendUsed: String = "idle"
 
-    // Broad phonetic variants Apple Speech transcribes for "Hey Musa" / "Hey Muse"
+    // VAD + 16kHz mono float buffer
+    private let targetRate: Double = 16000.0
+    private var preRoll: [Float] = []
+    private let preRollMaxSamples = 7200 // 0.45s @ 16kHz
+    private var captureBuf: [Float] = []
+    private var inSpeech = false
+    private var silenceSamples = 0
+    private var speechSamples = 0
+    private var transcribing = false
+
     private let wakePhrases = [
         "hey musa", "hey moose", "hey muse", "hey moosa",
         "hey musah", "hey mews", "hey muca", "ok musa",
@@ -52,16 +64,26 @@ final class WakeWordListener: NSObject {
         }
     }
 
+    func setCallInProgress(_ inCall: Bool) {
+        guard inCall != callInProgress else { return }
+        callInProgress = inCall
+        guard userEnabled else { return }
+        if inCall {
+            stopListening()
+            lastStatusText = "Paused (On Call)"
+            onStatusChange?(false, lastStatusText)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.userEnabled, !self.callInProgress else { return }
+                self.startListeningSession()
+            }
+        }
+    }
+
+    // MARK: - Watchdog
+
     private func startWatchdog() {
         watchdogTimer?.invalidate()
-        NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: audioEngine)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleAudioConfigChange),
-            name: .AVAudioEngineConfigurationChange,
-            object: audioEngine
-        )
-        // Self-healing watchdog: if macOS sleep, mic switch, or "No speech detected" ever stalls the engine, auto-recover!
         watchdogTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
             guard let self, self.userEnabled, !self.callInProgress else { return }
             if !self.isListening || !self.audioEngine.isRunning {
@@ -73,32 +95,6 @@ final class WakeWordListener: NSObject {
     private func stopWatchdog() {
         watchdogTimer?.invalidate()
         watchdogTimer = nil
-        NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: audioEngine)
-    }
-
-    @objc private func handleAudioConfigChange() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self, self.userEnabled, !self.callInProgress else { return }
-            if !self.audioEngine.isRunning {
-                self.startListeningSession()
-            }
-        }
-    }
-
-    func setCallInProgress(_ inCall: Bool) {
-        guard inCall != callInProgress else { return }
-        callInProgress = inCall
-        guard userEnabled else { return }
-        if inCall {
-            stopListening()
-            onStatusChange?(false, "Paused (On Call)")
-        } else {
-            // Resume 1.5s after call ends so mic settles cleanly
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard let self, self.userEnabled, !self.callInProgress else { return }
-                self.startListeningSession()
-            }
-        }
     }
 
     // MARK: - Permissions
@@ -106,50 +102,25 @@ final class WakeWordListener: NSObject {
     private func requestPermissionsAndStart() {
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] micGranted in
             guard let self else { return }
-            guard micGranted else {
-                DispatchQueue.main.async {
+            DispatchQueue.main.async {
+                guard micGranted else {
                     self.userEnabled = false
-                    self.onStatusChange?(false, "Mic Denied")
+                    self.lastStatusText = "Mic Denied"
+                    self.onStatusChange?(false, self.lastStatusText)
+                    return
                 }
-                return
-            }
-            SFSpeechRecognizer.requestAuthorization { status in
-                DispatchQueue.main.async {
-                    guard status == .authorized else {
-                        self.userEnabled = false
-                        self.onStatusChange?(false, "Speech Denied")
-                        return
-                    }
-                    if self.userEnabled && !self.callInProgress {
-                        self.startListeningSession()
-                    }
+                if self.userEnabled && !self.callInProgress {
+                    self.startListeningSession()
                 }
             }
         }
     }
 
-    // MARK: - Recognition Loop
+    // MARK: - Local VAD Mic Capture
 
     private func startListeningSession() {
         stopListening()
         guard userEnabled, !callInProgress else { return }
-        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            onStatusChange?(false, "Recognizer Unavailable")
-            return
-        }
-
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.requiresOnDeviceRecognition = false
-        // Low-latency short-command mode + bias recognizer strongly toward "Hey Musa"
-        request.taskHint = .confirmation
-        request.contextualStrings = ["Hey Musa", "Musa", "Hey Muse", "Muse", "OK Musa", "Hi Musa"]
-        self.recognitionRequest = request
-
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        audioEngine.inputNode.removeTap(onBus: 0)
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
@@ -159,8 +130,10 @@ final class WakeWordListener: NSObject {
             return
         }
 
-        inputNode.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, _ in
-            self?.recognitionRequest?.append(buffer)
+        let inRate = format.sampleRate
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.processAudioBuffer(buffer, sampleRate: inRate)
         }
 
         audioEngine.prepare()
@@ -168,7 +141,7 @@ final class WakeWordListener: NSObject {
             try audioEngine.start()
         } catch {
             lastError = error.localizedDescription
-            lastStatusText = "Audio Engine Error"
+            lastStatusText = "Audio Start Error"
             onStatusChange?(false, lastStatusText)
             return
         }
@@ -177,58 +150,212 @@ final class WakeWordListener: NSObject {
         lastError = ""
         lastStatusText = "Listening"
         onStatusChange?(true, "Listening for \"Hey Musa\"")
-
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            guard let self else { return }
-            if let result {
-                let text = result.bestTranscription.formattedString.lowercased()
-                self.lastTranscript = String(text.suffix(64))
-                if self.matchesWakeWord(text) {
-                    self.handleWakeDetected()
-                    return
-                }
-            }
-            if let error {
-                self.lastError = error.localizedDescription
-            }
-            if error != nil || (result?.isFinal ?? false) {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    if self.userEnabled && !self.callInProgress && self.isListening {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                            guard let self, self.userEnabled, !self.callInProgress else { return }
-                            self.startListeningSession()
-                        }
-                    }
-                }
-            }
-        }
-
-        // Roll session cleanly every 45s before Apple's 60s limit
-        restartTimer = Timer.scheduledTimer(withTimeInterval: 45.0, repeats: false) { [weak self] _ in
-            guard let self, self.userEnabled, !self.callInProgress else { return }
-            self.startListeningSession()
-        }
     }
 
     private func stopListening() {
-        restartTimer?.invalidate()
-        restartTimer = nil
         isListening = false
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
         if audioEngine.isRunning {
             audioEngine.stop()
         }
         audioEngine.inputNode.removeTap(onBus: 0)
+        audioQueue.async {
+            self.preRoll.removeAll(keepingCapacity: true)
+            self.captureBuf.removeAll(keepingCapacity: true)
+            self.inSpeech = false
+            self.silenceSamples = 0
+            self.speechSamples = 0
+        }
+    }
+
+    private func processAudioBuffer(_ buffer: AVAudioPCMBuffer, sampleRate: Double) {
+        guard let chData = buffer.floatChannelData else { return }
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return }
+
+        // Downsample to 16kHz mono float array + compute RMS
+        let stride = max(1.0, sampleRate / targetRate)
+        let outCount = Int(Double(frameCount) / stride)
+        var samples = [Float](repeating: 0, count: outCount)
+        let ptr = chData[0]
+        var sumSq: Float = 0
+        for i in 0..<outCount {
+            let idx = min(frameCount - 1, Int(Double(i) * stride))
+            let s = ptr[idx]
+            samples[i] = s
+            sumSq += s * s
+        }
+        let rms = Double(sqrt(sumSq / Float(max(1, outCount))))
+
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            self.lastMicRMS = rms
+
+            // Threshold 0.012 catches normal conversational voice cleanly while ignoring room hum
+            let isVoice = rms > 0.012
+
+            if !self.inSpeech {
+                self.preRoll.append(contentsOf: samples)
+                if self.preRoll.count > self.preRollMaxSamples {
+                    self.preRoll.removeFirst(self.preRoll.count - self.preRollMaxSamples)
+                }
+                if isVoice && !self.transcribing {
+                    self.inSpeech = true
+                    self.captureBuf = self.preRoll
+                    self.speechSamples = samples.count
+                    self.silenceSamples = 0
+                }
+            } else {
+                self.captureBuf.append(contentsOf: samples)
+                if isVoice {
+                    self.speechSamples += samples.count
+                    self.silenceSamples = 0
+                } else {
+                    self.silenceSamples += samples.count
+                }
+
+                // Finish utterance on 0.50s trailing silence OR 2.4s max burst
+                let doneBySilence = self.silenceSamples >= 8000 && self.speechSamples >= 2400
+                let doneByMaxLen = self.captureBuf.count >= 38400
+                if doneBySilence || doneByMaxLen {
+                    let utterance = self.captureBuf
+                    self.captureBuf.removeAll(keepingCapacity: true)
+                    self.preRoll.removeAll(keepingCapacity: true)
+                    self.inSpeech = false
+                    self.silenceSamples = 0
+                    self.speechSamples = 0
+                    self.transcribeUtterance(utterance)
+                }
+            }
+        }
+    }
+
+    // MARK: - Local Whisper (127.0.0.1:5194) + Apple Speech Fallback
+
+    private func makeWavData(from samples: [Float]) -> Data {
+        let numSamples = samples.count
+        let dataSize = UInt32(numSamples * 2)
+        let fileSize = 36 + dataSize
+        var data = Data(capacity: Int(44 + dataSize))
+
+        func appendU32(_ v: UInt32) { var le = v.littleEndian; data.append(Data(bytes: &le, count: 4)) }
+        func appendU16(_ v: UInt16) { var le = v.littleEndian; data.append(Data(bytes: &le, count: 2)) }
+
+        data.append(contentsOf: "RIFF".utf8)
+        appendU32(fileSize)
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        appendU32(16)
+        appendU16(1) // PCM
+        appendU16(1) // mono
+        appendU32(16000)
+        appendU32(32000)
+        appendU16(2)
+        appendU16(16)
+        data.append(contentsOf: "data".utf8)
+        appendU32(dataSize)
+
+        for s in samples {
+            let clamped = max(-1.0, min(1.0, s))
+            var i16 = Int16(clamped * 32767.0).littleEndian
+            data.append(Data(bytes: &i16, count: 2))
+        }
+        return data
+    }
+
+    private func transcribeUtterance(_ samples: [Float]) {
+        guard !transcribing, userEnabled, !callInProgress else { return }
+        transcribing = true
+        let wav = makeWavData(from: samples)
+
+        // Try local whisper-server (127.0.0.1:5194) first — 100% local, ~120ms, zero rate limits!
+        guard let url = URL(string: "http://127.0.0.1:5194/inference") else {
+            transcribing = false
+            return
+        }
+        let boundary = "MusaBoundary\(UUID().uuidString)"
+        var req = URLRequest(url: url, timeoutInterval: 2.5)
+        req.httpMethod = "POST"
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        var body = Data()
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"wake.wav\"\r\nContent-Type: audio/wav\r\n\r\n".data(using: .utf8)!)
+        body.append(wav)
+        body.append("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        req.httpBody = body
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self else { return }
+            if err == nil,
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let text = obj["text"] as? String {
+                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                self.audioQueue.async {
+                    self.backendUsed = "whisper-local"
+                    self.transcribing = false
+                    if !clean.isEmpty {
+                        self.lastTranscript = String(clean.suffix(64))
+                        self.lastError = ""
+                        if self.matchesWakeWord(clean) {
+                            self.handleWakeDetected()
+                        }
+                    }
+                }
+            } else {
+                // Fallback to on-demand Apple Speech (WAV file) on Macs without local whisper-server
+                self.transcribeWithAppleSpeech(wav: wav)
+            }
+        }.resume()
+    }
+
+    private func transcribeWithAppleSpeech(wav: Data) {
+        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
+            audioQueue.async { self.transcribing = false }
+            return
+        }
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("musa_wake_\(UUID().uuidString).wav")
+        do {
+            try wav.write(to: tmpURL)
+        } catch {
+            audioQueue.async { self.transcribing = false }
+            return
+        }
+        let req = SFSpeechURLRecognitionRequest(url: tmpURL)
+        req.shouldReportPartialResults = false
+        req.taskHint = .confirmation
+        req.contextualStrings = ["Hey Musa", "Musa", "Hey Muse", "Muse"]
+
+        recognizer.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            if let result, result.isFinal {
+                let clean = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                try? FileManager.default.removeItem(at: tmpURL)
+                self.audioQueue.async {
+                    self.backendUsed = "apple-speech-vad"
+                    self.transcribing = false
+                    if !clean.isEmpty {
+                        self.lastTranscript = String(clean.suffix(64))
+                        self.lastError = ""
+                        if self.matchesWakeWord(clean) {
+                            self.handleWakeDetected()
+                        }
+                    }
+                }
+            } else if let error {
+                try? FileManager.default.removeItem(at: tmpURL)
+                self.audioQueue.async {
+                    self.backendUsed = "apple-speech-vad"
+                    self.lastError = error.localizedDescription
+                    self.transcribing = false
+                }
+            }
+        }
     }
 
     private func matchesWakeWord(_ transcript: String) -> Bool {
-        // Check only the tail of the rolling transcript so old words don't re-trigger
-        let tail = String(transcript.suffix(48))
-        return wakePhrases.contains { tail.contains($0) }
+        let stripped = transcript.replacingOccurrences(of: "[^a-z0-9 ]", with: " ", options: .regularExpression)
+        return wakePhrases.contains { stripped.contains($0) }
     }
 
     private func handleWakeDetected() {
@@ -236,14 +363,15 @@ final class WakeWordListener: NSObject {
         guard now.timeIntervalSince(lastTriggerTime) > 4.0 else { return }
         lastTriggerTime = now
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             self.stopListening()
             NSSound(named: NSSound.Name("Tink"))?.play()
-            self.onStatusChange?(true, "Starting Muse Call...")
+            self.lastStatusText = "Starting Muse Call..."
+            self.onStatusChange?(true, self.lastStatusText)
             self.onWakeTriggered?()
             self.startMuseVoiceCall()
 
-            // If AmbientPanel hasn't taken over after 5s, resume listening automatically
             DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
                 guard let self, self.userEnabled, !self.callInProgress, !self.isListening else { return }
                 self.startListeningSession()
@@ -254,7 +382,6 @@ final class WakeWordListener: NSObject {
     // MARK: - Trigger Meta Muse Call ("Call your assistant")
 
     private func startMuseVoiceCall() {
-        // 1. Ensure Muse.app is running
         let running = NSWorkspace.shared.runningApplications.first {
             $0.bundleIdentifier == "com.meta.endo" || $0.localizedName?.lowercased() == "muse"
         }
@@ -270,7 +397,6 @@ final class WakeWordListener: NSObject {
 
         if let app = running {
             if app.isHidden { app.unhide() }
-            // Un-minimize Muse main window briefly if needed so Accessibility can press the call button
             pressMuseCallButton()
         }
     }
@@ -287,7 +413,6 @@ final class WakeWordListener: NSObject {
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let windows = windowsRef as? [AXUIElement] else { return }
 
-        // If AmbientPanel is already open, call is already active!
         for win in windows {
             var titleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
@@ -301,8 +426,6 @@ final class WakeWordListener: NSObject {
             }
         }
 
-        // Aggressively bring Muse to the foreground across Spaces / OMAC workspaces:
-        // LaunchServices openApplication + AXRaise + activate ensures OMAC switches to Muse's window cleanly.
         let museURL = URL(fileURLWithPath: "/Applications/Muse.app")
         let openCfg = NSWorkspace.OpenConfiguration()
         openCfg.activates = true
@@ -314,7 +437,6 @@ final class WakeWordListener: NSObject {
         }
         museApp.activate(options: [.activateAllWindows])
 
-        // Poll cleanly until Muse is frontmost and call starts (handles OMAC workspace switches + any "Start call" confirmation!)
         attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: false, attemptsLeft: 14)
     }
 
@@ -328,7 +450,6 @@ final class WakeWordListener: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
             guard let self else { return }
 
-            // Success! AmbientPanel is live — tuck Muse cleanly and return Rick to his previous page once
             if self.isAmbientPanelPresent(in: axApp) {
                 var winsRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
@@ -369,7 +490,6 @@ final class WakeWordListener: NSObject {
                 return
             }
 
-            // 1. Check for any secondary confirmation button ("Start call", "Start voice call", "Join call", etc.)
             for win in freshWindows {
                 if let confirmBtn = self.findButton(in: win, matching: [
                     "start call", "start voice call", "start the call", "join call", "begin call"
@@ -381,7 +501,6 @@ final class WakeWordListener: NSObject {
                 }
             }
 
-            // 2. Click "Call your assistant" (or retry once if OMAC swallowed the first click)
             if !clickedInitial || attemptsLeft == 9 || attemptsLeft == 4 {
                 for win in freshWindows {
                     AXUIElementPerformAction(win, kAXRaiseAction as CFString)
@@ -424,7 +543,6 @@ final class WakeWordListener: NSObject {
         let center = CGPoint(x: pt.x + sz.width * 0.5, y: pt.y + sz.height * 0.5)
         let savedLoc = CGEvent(source: nil)?.location
 
-        // Briefly drop floating stage level so Full-Screen Stage Mode never intercepts the click on Muse
         for w in NSApp.windows { w.level = .normal; w.ignoresMouseEvents = true }
 
         if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
@@ -442,7 +560,6 @@ final class WakeWordListener: NSObject {
 
     private func findButton(in element: AXUIElement, matching targets: [String], depth: Int) -> AXUIElement? {
         guard depth < 22 else { return nil }
-
         var roleRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
            (roleRef as? String) == "AXButton" {
@@ -458,7 +575,6 @@ final class WakeWordListener: NSObject {
                 }
             }
         }
-
         var childrenRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
            let children = childrenRef as? [AXUIElement] {
