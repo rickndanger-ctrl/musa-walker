@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var autoHideNativeMuse = true
     private var lastWasEnabled = true
     private var lastWasOnCall = false
+    private var wakeLaunchInProgressUntil: Date = .distantPast
     private var savedMuseWindowPositions: [CGPoint] = []
     private var museWindowsTucked = false
     private var lastBroadcast: SyncBroadcast?
@@ -213,7 +214,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return ",\"wakeEnabled\":\(w.isEnabled),\"wakeListening\":\(w.isActivelyListening),\"wakeStatus\":\"\(st)\",\"wakeHeard\":\"\(tr)\",\"wakeErr\":\"\(er)\""
         }
         wakeWordListener.onWakeTriggered = { [weak self] in
-            // Immediately alert FleetSync so Musa starts trotting to this screen the millisecond "Hey Musa" fires
+            // Pause auto-tucking for 3.5s while WakeWordListener brings up Muse and clicks Call (prevents window wrestling!)
+            self?.wakeLaunchInProgressUntil = Date().addingTimeInterval(3.5)
             self?.fleetSync.updateLocalCall(active: true, talkLevel: 0.0)
         }
         wakeWordListener.onStatusChange = { [weak self] _, statusText in
@@ -289,14 +291,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleNativeMuseVisibility(_ b: SyncBroadcast) {
         let onCallHere = (b.mode == .listening || b.mode == .talking) && (b.activeCallScreen == config.screenId)
-        if autoHideNativeMuse {
-            // Tuck native Muse windows off-screen (WITHOUT hiding/suspending the app, so the call never drops!)
-            if b.isEnabled && !lastWasOnCall && onCallHere {
+        let launchingWake = Date() < wakeLaunchInProgressUntil
+        if autoHideNativeMuse && !launchingWake {
+            // Only tuck once AmbientPanel is actually live (never fight WakeWordListener while it's starting the call!)
+            if b.isEnabled && onCallHere && !museWindowsTucked && voiceMonitor.isCallWindowCurrentlyOpen {
                 tuckNativeMuseWindows(true)
             } else if lastWasEnabled && !b.isEnabled {
                 tuckNativeMuseWindows(false)
-            } else if lastWasOnCall && !onCallHere && museWindowsTucked {
-                // Keep tucked while Musa is still active, or restore only when Musa is turned Off
             }
         }
         lastWasEnabled = b.isEnabled

@@ -287,14 +287,28 @@ final class WakeWordListener {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
             guard let self else { return }
 
-            // Success! AmbientPanel is live — return Rick to his previous page cleanly
+            // Success! AmbientPanel is live — tuck Muse cleanly and return Rick to his previous page once
             if self.isAmbientPanelPresent(in: axApp) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
-                    if let prev = previousApp,
-                       prev.bundleIdentifier != "com.meta.endo",
-                       prev.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                        prev.activate()
+                var winsRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+                   let wins = winsRef as? [AXUIElement] {
+                    let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
+                    for w in wins {
+                        var tRef: CFTypeRef?
+                        let title = (AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &tRef) == .success) ? (tRef as? String ?? "") : ""
+                        if title == "AmbientPanel" {
+                            var offPt = CGPoint(x: screen.width - 2, y: screen.height - 2)
+                            if let axVal = AXValueCreate(.cgPoint, &offPt) {
+                                AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, axVal)
+                            }
+                        }
+                        AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
                     }
+                }
+                if let prev = previousApp,
+                   prev.bundleIdentifier != "com.meta.endo",
+                   prev.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                    prev.activate()
                 }
                 return
             }

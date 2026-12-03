@@ -85,6 +85,7 @@ final class VoiceMonitor: NSObject {
     var isManualCallActive: Bool { manualCallActive }
     var isAudioCaptureActive: Bool { audioCaptureRunning }
     var isTrackingMuseApp: Bool { capturedMuseApp }
+    var isCallWindowCurrentlyOpen: Bool { lastCallWindowOpen }
 
     func requestSystemAudioCapture() {
         CGRequestScreenCaptureAccess()
