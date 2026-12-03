@@ -363,6 +363,31 @@ final class MusaStageView: NSView {
             statusBadgeLayer.isHidden = true
 
             switch currentActivity {
+            case .cWalk:
+                // Crisp West Coast C-Walk (V-step heel-toe shuffle with low swagger bounce!)
+                let beat = elapsed * 11.5
+                let step = sin(beat)
+                let vStep = sin(beat * 2.0) // crisp double-time heel-toe V-step!
+                let hop = abs(sin(beat)) * smoothEnv
+
+                // Sharp alternating V-step sneaker pivots & quick foot lifts
+                legLAngle = (step * 0.34 + vStep * 0.14) * smoothEnv
+                legRAngle = (-step * 0.34 + vStep * 0.14) * smoothEnv
+                legLLift = max(0, sin(beat + 0.4)) * size.height * 0.036 * smoothEnv
+                legRLift = max(0, -sin(beat + 0.4)) * size.height * 0.036 * smoothEnv
+
+                // Low-slung West Coast shoulder swagger + relaxed rhythmic arm bounce
+                bodyTilt = (-direction * 0.08 + step * 0.09) * smoothEnv
+                bodyBounce = hop * size.height * 0.022
+                squashX = 1.0 + (0.5 - hop) * 0.045 * smoothEnv
+                squashY = 1.0 - (0.5 - hop) * 0.045 * smoothEnv
+                armLAngle = (-0.28 + step * 0.24) * smoothEnv
+                armRAngle = (0.28 + step * 0.24) * smoothEnv
+                headTilt = (-step * 0.07) * smoothEnv
+                headBob = max(0, -vStep) * size.height * 0.012 * smoothEnv
+                happySquint = Float(0.35 * smoothEnv)
+                mouthOpen = 0.22
+
             case .wave:
                 // Friendly watch-hand wave + warm smile
                 armRAngle = (0.85 + sin(elapsed * 14.0) * 0.22) * smoothEnv

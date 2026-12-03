@@ -273,49 +273,72 @@ final class WakeWordListener {
         }
         museApp.activate(options: [.activateAllWindows])
 
-        // Poll up to 8 times (150ms apart) until Muse is actually frontmost so OMAC never blocks the click
-        attemptClickCallButton(museApp: museApp, axApp: axApp, previousApp: previousApp, attemptsLeft: 8)
+        // Poll cleanly until Muse is frontmost and call starts (handles OMAC workspace switches + any "Start call" confirmation!)
+        attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: false, attemptsLeft: 14)
     }
 
-    private func attemptClickCallButton(
+    private func attemptStartCallFlow(
         museApp: NSRunningApplication,
         axApp: AXUIElement,
         previousApp: NSRunningApplication?,
+        clickedInitial: Bool,
         attemptsLeft: Int
     ) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
             guard let self else { return }
-            if self.isAmbientPanelPresent(in: axApp) { return }
 
-            if !museApp.isActive && attemptsLeft > 1 {
+            // Success! AmbientPanel is live — return Rick to his previous page cleanly
+            if self.isAmbientPanelPresent(in: axApp) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                    if let prev = previousApp,
+                       prev.bundleIdentifier != "com.meta.endo",
+                       prev.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                        prev.activate()
+                    }
+                }
+                return
+            }
+
+            guard attemptsLeft > 0 else { return }
+
+            if !museApp.isActive {
                 museApp.activate(options: [.activateAllWindows])
-                self.attemptClickCallButton(museApp: museApp, axApp: axApp, previousApp: previousApp, attemptsLeft: attemptsLeft - 1)
+                self.attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: clickedInitial, attemptsLeft: attemptsLeft - 1)
                 return
             }
 
             var freshRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &freshRef) == .success,
-                  let freshWindows = freshRef as? [AXUIElement] else { return }
+                  let freshWindows = freshRef as? [AXUIElement] else {
+                self.attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: clickedInitial, attemptsLeft: attemptsLeft - 1)
+                return
+            }
 
+            // 1. Check for any secondary confirmation button ("Start call", "Start voice call", "Join call", etc.)
             for win in freshWindows {
-                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-                if let btn = self.findCallButton(in: win, depth: 0) {
-                    self.clickElementCenter(btn)
-                    // Once AmbientPanel opens (~0.55s), return Rick to his previous app/page cleanly
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-                        if let prev = previousApp,
-                           prev.bundleIdentifier != "com.meta.endo",
-                           prev.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                            prev.activate()
-                        }
-                    }
+                if let confirmBtn = self.findButton(in: win, matching: [
+                    "start call", "start voice call", "start the call", "join call", "begin call"
+                ], depth: 0) {
+                    AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                    self.clickElementCenter(confirmBtn)
+                    self.attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: true, attemptsLeft: attemptsLeft - 1)
                     return
                 }
             }
 
-            if attemptsLeft > 1 {
-                self.attemptClickCallButton(museApp: museApp, axApp: axApp, previousApp: previousApp, attemptsLeft: attemptsLeft - 1)
+            // 2. Click "Call your assistant" (or retry once if OMAC swallowed the first click)
+            if !clickedInitial || attemptsLeft == 9 || attemptsLeft == 4 {
+                for win in freshWindows {
+                    AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                    if let btn = self.findButton(in: win, matching: ["call your assistant"], depth: 0) {
+                        self.clickElementCenter(btn)
+                        self.attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: true, attemptsLeft: attemptsLeft - 1)
+                        return
+                    }
+                }
             }
+
+            self.attemptStartCallFlow(museApp: museApp, axApp: axApp, previousApp: previousApp, clickedInitial: clickedInitial, attemptsLeft: attemptsLeft - 1)
         }
     }
 
@@ -355,8 +378,8 @@ final class WakeWordListener {
         }
     }
 
-    private func findCallButton(in element: AXUIElement, depth: Int) -> AXUIElement? {
-        guard depth < 12 else { return nil }
+    private func findButton(in element: AXUIElement, matching targets: [String], depth: Int) -> AXUIElement? {
+        guard depth < 22 else { return nil }
 
         var roleRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
@@ -367,9 +390,10 @@ final class WakeWordListener {
                 ? (titleRef as? String ?? "") : ""
             let desc = (AXUIElementCopyAttributeValue(element, kAXDescriptionAttribute as CFString, &descRef) == .success)
                 ? (descRef as? String ?? "") : ""
-            if title.localizedCaseInsensitiveContains("Call your assistant") ||
-               desc.localizedCaseInsensitiveContains("Call your assistant") {
-                return element
+            for target in targets {
+                if title.localizedCaseInsensitiveContains(target) || desc.localizedCaseInsensitiveContains(target) {
+                    return element
+                }
             }
         }
 
@@ -377,7 +401,7 @@ final class WakeWordListener {
         if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
            let children = childrenRef as? [AXUIElement] {
             for child in children {
-                if let found = findCallButton(in: child, depth: depth + 1) {
+                if let found = findButton(in: child, matching: targets, depth: depth + 1) {
                     return found
                 }
             }

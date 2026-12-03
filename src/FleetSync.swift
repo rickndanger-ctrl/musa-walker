@@ -28,8 +28,8 @@ final class FleetSync {
     private var walkUntilNextActivity: Double = 9.0
     private var activityRotationIndex: Int = 0
     private let activityCycle: [MusaActivity] = [
-        .wave, .bounceDance, .stretch, .shrug, .calisthenics,
-        .lookAround, .squats, .doubleWave, .nodAlong, .watchCheck
+        .cWalk, .wave, .bounceDance, .cWalk, .stretch, .shrug,
+        .calisthenics, .cWalk, .lookAround, .squats, .doubleWave, .nodAlong, .watchCheck
     ]
 
     // Client state
@@ -234,8 +234,19 @@ final class FleetSync {
             }
             mode = activeTalkLevel > 0.08 ? .talking : .listening
         } else if currentActivity != .none {
-            // Paused mid-stroll doing a fun activity!
+            // Paused mid-stroll doing a fun activity! (C-Walk actually shuffles sideways across the screen!)
             activityElapsed += dt
+            if currentActivity == .cWalk {
+                globalX += direction * (config.walkSpeed * 0.72) * dt
+                let margin = 120.0
+                if globalX >= totalWidth - margin {
+                    globalX = totalWidth - margin
+                    direction = -1.0
+                } else if globalX <= margin {
+                    globalX = margin
+                    direction = 1.0
+                }
+            }
             if activityElapsed >= activityDuration {
                 currentActivity = .none
                 activityElapsed = 0

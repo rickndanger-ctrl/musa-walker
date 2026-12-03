@@ -64,6 +64,7 @@ enum MusaMode: String, Codable {
 
 enum MusaActivity: String, Codable, CaseIterable {
     case none
+    case cWalk
     case wave
     case doubleWave
     case stretch
