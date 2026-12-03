@@ -243,26 +243,83 @@ final class WakeWordListener {
               let windows = windowsRef as? [AXUIElement] else { return }
 
         // If AmbientPanel is already open, call is already active!
+        var wasMinimized = false
         for win in windows {
             var titleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
                (titleRef as? String) == "AmbientPanel" {
                 return
             }
+            var minRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
+               (minRef as? Bool) == true {
+                wasMinimized = true
+                AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            }
         }
 
-        // Un-minimize main Muse window if minimized so its UI tree is pressable
-        for win in windows {
-            AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        }
+        museApp.activate(options: [.activateAllWindows])
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            for win in windows {
+        let delay: TimeInterval = wasMinimized ? 0.65 : 0.18
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            var freshRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &freshRef) == .success,
+                  let freshWindows = freshRef as? [AXUIElement] else { return }
+
+            for win in freshWindows {
                 if let btn = self.findCallButton(in: win, depth: 0) {
-                    AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                    if err != .success {
+                        self.clickElementCenter(btn)
+                    } else {
+                        // Catalyst buttons occasionally accept AXPress silently without firing; verify & fallback-click if needed
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                            guard let self else { return }
+                            if !self.isAmbientPanelPresent(in: axApp) {
+                                self.clickElementCenter(btn)
+                            }
+                        }
+                    }
                     return
                 }
             }
+        }
+    }
+
+    private func isAmbientPanelPresent(in axApp: AXUIElement) -> Bool {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
+              let wins = ref as? [AXUIElement] else { return false }
+        for w in wins {
+            var tRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &tRef) == .success,
+               (tRef as? String) == "AmbientPanel" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func clickElementCenter(_ el: AXUIElement) {
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let pVal = posRef, let sVal = sizeRef else { return }
+        var pt = CGPoint.zero
+        var sz = CGSize.zero
+        AXValueGetValue(pVal as! AXValue, .cgPoint, &pt)
+        AXValueGetValue(sVal as! AXValue, .cgSize, &sz)
+        let center = CGPoint(x: pt.x + sz.width * 0.5, y: pt.y + sz.height * 0.5)
+        let savedLoc = CGEvent(source: nil)?.location
+        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
+           let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) {
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+        }
+        if let savedLoc, let moveBack = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: savedLoc, mouseButton: .left) {
+            moveBack.post(tap: .cghidEventTap)
         }
     }
 
