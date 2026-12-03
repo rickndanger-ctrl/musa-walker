@@ -531,6 +531,9 @@ final class WakeWordListener: NSObject {
     }
 
     private func clickElementCenter(_ el: AXUIElement) {
+        // Also try native AXPress first (works even mid-transition on Catalyst buttons)
+        AXUIElementPerformAction(el, kAXPressAction as CFString)
+
         var posRef: CFTypeRef?
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success,
@@ -545,16 +548,27 @@ final class WakeWordListener: NSObject {
 
         for w in NSApp.windows { w.level = .normal; w.ignoresMouseEvents = true }
 
-        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
-           let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) {
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
-        }
-        if let savedLoc, let moveBack = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: savedLoc, mouseButton: .left) {
-            moveBack.post(tap: .cghidEventTap)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            for w in NSApp.windows { w.level = .floating }
+        // Move -> pause 30ms -> mouseDown -> pause 50ms -> mouseUp (Catalyst buttons drop 0ms clicks!)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+            if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: .left) {
+                move.post(tap: .cghidEventTap)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left) {
+                    down.post(tap: .cghidEventTap)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) {
+                        up.post(tap: .cghidEventTap)
+                    }
+                    if let savedLoc, let moveBack = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: savedLoc, mouseButton: .left) {
+                        moveBack.post(tap: .cghidEventTap)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        for w in NSApp.windows { w.level = .floating }
+                    }
+                }
+            }
         }
     }
 
