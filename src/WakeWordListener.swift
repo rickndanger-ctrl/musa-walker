@@ -77,9 +77,11 @@ final class WakeWordListener: NSObject {
     }
 
     @objc private func handleAudioConfigChange() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self, self.userEnabled, !self.callInProgress else { return }
-            self.startListeningSession()
+            if !self.audioEngine.isRunning {
+                self.startListeningSession()
+            }
         }
     }
 
@@ -148,7 +150,6 @@ final class WakeWordListener: NSObject {
             audioEngine.stop()
         }
         audioEngine.inputNode.removeTap(onBus: 0)
-        audioEngine.reset()
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
