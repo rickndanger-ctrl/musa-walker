@@ -31,7 +31,8 @@ final class WakeWordListener {
         "hey musah", "hey mews", "hey muca", "ok musa",
         "okay musa", "hey moussa", "hey muso", "hey music",
         "hey mesa", "hey missa", "hey news", "hey mrs",
-        "a musa", "hey moos", "musa"
+        "a musa", "hey moos", "hey moo", "hey mu",
+        "hey miss", "yo musa", "hi musa", "musa"
     ]
 
     var isEnabled: Bool { userEnabled }
@@ -102,8 +103,10 @@ final class WakeWordListener {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        // Let macOS use on-device when available without hard-failing if the offline pack isn't loaded
         request.requiresOnDeviceRecognition = false
+        // Low-latency short-command mode + bias recognizer strongly toward "Hey Musa"
+        request.taskHint = .confirmation
+        request.contextualStrings = ["Hey Musa", "Musa", "Hey Muse", "Muse", "OK Musa", "Hi Musa"]
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
@@ -115,7 +118,7 @@ final class WakeWordListener {
         }
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, _ in
             self?.recognitionRequest?.append(buffer)
         }
 
@@ -260,7 +263,7 @@ final class WakeWordListener {
 
         museApp.activate(options: [.activateAllWindows])
 
-        let delay: TimeInterval = wasMinimized ? 0.65 : 0.18
+        let delay: TimeInterval = wasMinimized ? 0.38 : 0.08
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             var freshRef: CFTypeRef?
@@ -269,18 +272,8 @@ final class WakeWordListener {
 
             for win in freshWindows {
                 if let btn = self.findCallButton(in: win, depth: 0) {
-                    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-                    if err != .success {
-                        self.clickElementCenter(btn)
-                    } else {
-                        // Catalyst buttons occasionally accept AXPress silently without firing; verify & fallback-click if needed
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                            guard let self else { return }
-                            if !self.isAmbientPanelPresent(in: axApp) {
-                                self.clickElementCenter(btn)
-                            }
-                        }
-                    }
+                    // Direct center click fires Catalyst's Call button cleanly on the first try (no 0.45s stall!)
+                    self.clickElementCenter(btn)
                     return
                 }
             }

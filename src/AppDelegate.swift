@@ -212,6 +212,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let er = w.lastError.replacingOccurrences(of: "\"", with: "'")
             return ",\"wakeEnabled\":\(w.isEnabled),\"wakeListening\":\(w.isActivelyListening),\"wakeStatus\":\"\(st)\",\"wakeHeard\":\"\(tr)\",\"wakeErr\":\"\(er)\""
         }
+        wakeWordListener.onWakeTriggered = { [weak self] in
+            // Immediately alert FleetSync so Musa starts trotting to this screen the millisecond "Hey Musa" fires
+            self?.fleetSync.updateLocalCall(active: true, talkLevel: 0.0)
+        }
         wakeWordListener.onStatusChange = { [weak self] _, statusText in
             guard let self else { return }
             self.wakeWordItem.state = self.wakeWordListener.isEnabled ? .on : .off
