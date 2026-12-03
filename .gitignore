@@ -1,0 +1,8 @@
+.DS_Store
+MusaWalker.app/
+*.MOV
+*.mov
+*.mp4
+assets/musa_crop.png
+assets/MusaIcon.iconset/
+assets/parts/rig_preview.png
