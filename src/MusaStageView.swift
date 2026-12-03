@@ -336,26 +336,63 @@ final class MusaStageView: NSView {
 
         switch currentMode {
         case .walking:
-            let stride = sin(walkPhase)
-            let hop = abs(sin(walkPhase))
-            let dir = direction
+            // Pure 8-count 94-BPM West Coast C-Walk IS Musa's main form of transportation across all 3 screens!
+            let bpm: CGFloat = 94.0
+            let beatPos = elapsed * (bpm / 60.0) * 2.0 // eighth-note grid
+            let phase8 = beatPos.truncatingRemainder(dividingBy: 8.0)
+            let snap = { (x: CGFloat) -> CGFloat in
+                let s = sin(x)
+                return (s >= 0 ? 1 : -1) * pow(abs(s), 0.55)
+            }
+            let microHop = pow(abs(sin(beatPos * .pi)), 1.6)
 
-            legLAngle = stride * 0.24
-            legRAngle = -stride * 0.24
-            legLLift = max(0, sin(walkPhase)) * size.height * 0.024
-            legRLift = max(0, -sin(walkPhase)) * size.height * 0.024
+            if phase8 < 2.0 {
+                // Counts 1-2: Sharp V-Step (sneakers snap wide V-out -> sharp V-in)
+                let v = snap(phase8 * .pi)
+                legLAngle = -0.36 * v
+                legRAngle = 0.36 * v
+                legLLift = microHop * size.height * 0.032
+                legRLift = microHop * size.height * 0.032
+                armLAngle = -0.18 - 0.28 * abs(v)
+                armRAngle = 0.18 + 0.28 * abs(v)
+                bodyTilt = 0.055 * v
+            } else if phase8 < 5.0 {
+                // Counts 3-5: Alternating Heel-Toe Cross Shuffle
+                let alt = snap((phase8 - 2.0) * .pi)
+                legLAngle = alt * 0.42
+                legRAngle = -alt * 0.34
+                legLLift = max(0, alt) * size.height * 0.052
+                legRLift = max(0, -alt) * size.height * 0.052
+                armLAngle = -0.22 - max(0, -alt) * 0.36 + max(0, alt) * 0.14
+                armRAngle = 0.22 + max(0, alt) * 0.36 - max(0, -alt) * 0.14
+                bodyTilt = -alt * 0.11 - direction * 0.05
+            } else if phase8 < 7.0 {
+                // Counts 6-7: Double-Time Heel-Toe Side Shuffle Glide
+                let dbl = snap((phase8 - 5.0) * .pi * 2.0)
+                legLAngle = dbl * 0.32
+                legRAngle = dbl * 0.28
+                legLLift = max(0, dbl) * size.height * 0.040
+                legRLift = max(0, -dbl) * size.height * 0.040
+                armLAngle = -0.32 + dbl * 0.22
+                armRAngle = 0.32 + dbl * 0.22
+                bodyTilt = -direction * 0.10 + dbl * 0.06
+            } else {
+                // Count 8: Low-slung swagger dip & confident head nod
+                let dip = sin((phase8 - 7.0) * .pi)
+                legLAngle = -0.26 * dip
+                legRAngle = 0.26 * dip
+                armLAngle = -0.44 * dip
+                armRAngle = 0.44 * dip
+                bodyTilt = -direction * 0.08 * dip
+                squashX = 1.0 + dip * 0.075
+                squashY = 1.0 - dip * 0.085
+            }
 
-            armLAngle = -stride * 0.29 - 0.05
-            armRAngle = stride * 0.29 + 0.05
-
-            bodyBounce = hop * size.height * 0.028
-            bodyTilt = (-dir * 0.045) + cos(walkPhase) * 0.045
-            headTilt = -bodyTilt * 0.55 + sin(walkPhase - 0.5) * 0.045
-            headBob = abs(sin(walkPhase - 0.35)) * size.height * 0.013
-
-            squashX = 1.0 + (0.5 - hop) * 0.026
-            squashY = 1.0 - (0.5 - hop) * 0.026
-            mouthOpen = 0.14
+            bodyBounce = microHop * size.height * 0.024
+            headTilt = -bodyTilt * 0.65
+            headBob = max(0, -sin(beatPos * .pi)) * size.height * 0.015
+            happySquint = 0.25
+            mouthOpen = 0.18
             statusBadgeLayer.isHidden = true
 
         case .activity:

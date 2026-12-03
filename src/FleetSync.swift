@@ -27,9 +27,9 @@ final class FleetSync {
     private var activityDuration: Double = 6.5
     private var walkUntilNextActivity: Double = 9.0
     private var activityRotationIndex: Int = 0
+    // C-Walking is Musa's main form of transportation; pauses are ONLY chill non-dance gestures!
     private let activityCycle: [MusaActivity] = [
-        .cWalk, .wave, .bounceDance, .cWalk, .stretch, .shrug,
-        .calisthenics, .cWalk, .lookAround, .squats, .doubleWave, .nodAlong, .watchCheck
+        .watchCheck, .wave, .stretch, .shrug, .lookAround
     ]
 
     // Client state
@@ -250,7 +250,7 @@ final class FleetSync {
             if activityElapsed >= activityDuration {
                 currentActivity = .none
                 activityElapsed = 0
-                walkUntilNextActivity = Double.random(in: 9.0...14.0)
+                walkUntilNextActivity = Double.random(in: 14.0...22.0)
                 mode = .walking
             } else {
                 mode = .activity
