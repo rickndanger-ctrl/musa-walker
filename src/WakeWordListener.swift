@@ -7,7 +7,7 @@ import ApplicationServices
 /// Always-on, 100% on-device "Hey Musa" wake-word listener using Apple's Speech.framework + AVAudioEngine.
 /// Automatically rolls sessions every 45s to stay active indefinitely, pauses cleanly while a Muse call is
 /// in progress, and triggers Meta Muse's "Call your assistant" button on wake.
-final class WakeWordListener {
+final class WakeWordListener: NSObject {
     var onWakeTriggered: (() -> Void)?
     var onStatusChange: ((_ active: Bool, _ statusText: String) -> Void)?
 
@@ -16,6 +16,7 @@ final class WakeWordListener {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var restartTimer: Timer?
+    private var watchdogTimer: Timer?
 
     private var userEnabled = false
     private var callInProgress = false
@@ -41,10 +42,44 @@ final class WakeWordListener {
     func setEnabled(_ enabled: Bool) {
         userEnabled = enabled
         if enabled {
+            startWatchdog()
             requestPermissionsAndStart()
         } else {
+            stopWatchdog()
             stopListening()
+            lastStatusText = "Off"
             onStatusChange?(false, "Off")
+        }
+    }
+
+    private func startWatchdog() {
+        watchdogTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: audioEngine)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioConfigChange),
+            name: .AVAudioEngineConfigurationChange,
+            object: audioEngine
+        )
+        // Self-healing watchdog: if macOS sleep, mic switch, or "No speech detected" ever stalls the engine, auto-recover!
+        watchdogTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
+            guard let self, self.userEnabled, !self.callInProgress else { return }
+            if !self.isListening || !self.audioEngine.isRunning {
+                self.startListeningSession()
+            }
+        }
+    }
+
+    private func stopWatchdog() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+        NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: audioEngine)
+    }
+
+    @objc private func handleAudioConfigChange() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.userEnabled, !self.callInProgress else { return }
+            self.startListeningSession()
         }
     }
 
@@ -109,6 +144,12 @@ final class WakeWordListener {
         request.contextualStrings = ["Hey Musa", "Musa", "Hey Muse", "Muse", "OK Musa", "Hi Musa"]
         self.recognitionRequest = request
 
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine.reset()
+
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0 && format.channelCount > 0 else {
@@ -117,7 +158,6 @@ final class WakeWordListener {
             return
         }
 
-        inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, _ in
             self?.recognitionRequest?.append(buffer)
         }
