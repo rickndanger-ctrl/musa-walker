@@ -24,12 +24,12 @@ final class FleetSync {
     // Intermittent idle activity scheduler (skip -> stop & do activity -> skip!)
     private var currentActivity: MusaActivity = .none
     private var activityElapsed: Double = 0.0
-    private var activityDuration: Double = 6.5
-    private var walkUntilNextActivity: Double = 9.0
+    private var activityDuration: Double = 6.0
+    private var walkUntilNextActivity: Double = 5.5
     private var activityRotationIndex: Int = 0
-    // C-Walking is Musa's main form of transportation; pauses are ONLY chill non-dance moves + iconic shoe dust-off!
+    // C-Walking is Musa's main form of transportation; pauses are clean non-dance gestures!
     private let activityCycle: [MusaActivity] = [
-        .dustShoes, .watchCheck, .wave, .dustShoes, .stretch, .shrug, .lookAround
+        .watchCheck, .wave, .stretch, .shrug, .lookAround
     ]
 
     // Client state
@@ -251,7 +251,7 @@ final class FleetSync {
             if activityElapsed >= activityDuration {
                 currentActivity = .none
                 activityElapsed = 0
-                walkUntilNextActivity = Double.random(in: 14.0...22.0)
+                walkUntilNextActivity = Double.random(in: 11.0...16.0)
                 mode = .walking
             } else {
                 mode = .activity

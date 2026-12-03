@@ -50,6 +50,7 @@ final class MusaStageView: NSView {
 
     // Micro-animations
     private var animTimer: Timer?
+    private var lastFrameTimestamp: CFTimeInterval = CACurrentMediaTime()
     private var elapsed: CGFloat = 0.0
     private var nextBlinkTime: CGFloat = 3.2
     private var blinkProgress: CGFloat = 0.0
@@ -268,8 +269,13 @@ final class MusaStageView: NSView {
     // MARK: - 60fps Animation Loop
 
     private func startAnimLoop() {
+        lastFrameTimestamp = CACurrentMediaTime()
         animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.stepFrame(dt: 1.0 / 60.0)
+            guard let self else { return }
+            let now = CACurrentMediaTime()
+            let dt = CGFloat(min(0.05, max(0.001, now - self.lastFrameTimestamp)))
+            self.lastFrameTimestamp = now
+            self.stepFrame(dt: dt)
         }
     }
 
@@ -341,8 +347,8 @@ final class MusaStageView: NSView {
 
         switch currentMode {
         case .walking:
-            // Pure 8-count 94-BPM West Coast C-Walk IS Musa's main form of transportation across all 3 screens!
-            let bpm: CGFloat = 94.0
+            // Sweet-spot 78-BPM West Coast C-Walk locked to real wall-clock time across all 3 Macs!
+            let bpm: CGFloat = 78.0
             let beatPos = elapsed * (bpm / 60.0) * 2.0 // eighth-note grid
             let phase8 = beatPos.truncatingRemainder(dividingBy: 8.0)
             let snap = { (x: CGFloat) -> CGFloat in
