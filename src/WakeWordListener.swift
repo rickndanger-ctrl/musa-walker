@@ -240,13 +240,13 @@ final class WakeWordListener {
             $0.bundleIdentifier == "com.meta.endo" || $0.localizedName?.lowercased() == "muse"
         }) else { return }
 
+        let previousApp = NSWorkspace.shared.frontmostApplication
         let axApp = AXUIElementCreateApplication(museApp.processIdentifier)
         var windowsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let windows = windowsRef as? [AXUIElement] else { return }
 
         // If AmbientPanel is already open, call is already active!
-        var wasMinimized = false
         for win in windows {
             var titleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
@@ -256,26 +256,65 @@ final class WakeWordListener {
             var minRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
                (minRef as? Bool) == true {
-                wasMinimized = true
                 AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
             }
         }
 
+        // Aggressively bring Muse to the foreground across Spaces / OMAC workspaces:
+        // LaunchServices openApplication + AXRaise + activate ensures OMAC switches to Muse's window cleanly.
+        let museURL = URL(fileURLWithPath: "/Applications/Muse.app")
+        let openCfg = NSWorkspace.OpenConfiguration()
+        openCfg.activates = true
+        NSWorkspace.shared.openApplication(at: museURL, configuration: openCfg, completionHandler: nil)
+
+        for win in windows {
+            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        }
         museApp.activate(options: [.activateAllWindows])
 
-        let delay: TimeInterval = wasMinimized ? 0.38 : 0.08
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        // Poll up to 8 times (150ms apart) until Muse is actually frontmost so OMAC never blocks the click
+        attemptClickCallButton(museApp: museApp, axApp: axApp, previousApp: previousApp, attemptsLeft: 8)
+    }
+
+    private func attemptClickCallButton(
+        museApp: NSRunningApplication,
+        axApp: AXUIElement,
+        previousApp: NSRunningApplication?,
+        attemptsLeft: Int
+    ) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
+            if self.isAmbientPanelPresent(in: axApp) { return }
+
+            if !museApp.isActive && attemptsLeft > 1 {
+                museApp.activate(options: [.activateAllWindows])
+                self.attemptClickCallButton(museApp: museApp, axApp: axApp, previousApp: previousApp, attemptsLeft: attemptsLeft - 1)
+                return
+            }
+
             var freshRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &freshRef) == .success,
                   let freshWindows = freshRef as? [AXUIElement] else { return }
 
             for win in freshWindows {
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
                 if let btn = self.findCallButton(in: win, depth: 0) {
-                    // Direct center click fires Catalyst's Call button cleanly on the first try (no 0.45s stall!)
                     self.clickElementCenter(btn)
+                    // Once AmbientPanel opens (~0.55s), return Rick to his previous app/page cleanly
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                        if let prev = previousApp,
+                           prev.bundleIdentifier != "com.meta.endo",
+                           prev.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                            prev.activate()
+                        }
+                    }
                     return
                 }
+            }
+
+            if attemptsLeft > 1 {
+                self.attemptClickCallButton(museApp: museApp, axApp: axApp, previousApp: previousApp, attemptsLeft: attemptsLeft - 1)
             }
         }
     }
