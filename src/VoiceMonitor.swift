@@ -6,9 +6,19 @@ import ScreenCaptureKit
 import AVFoundation
 import Network
 
+/// The process macOS holds responsible for `pid` (for an XPC helper such as `com.apple.WebKit.GPU`,
+/// the app it works for). A system call without a public header; it has been in libSystem for years.
+@_silgen_name("responsibility_get_pid_responsible_for_pid")
+private func musaResponsiblePid(_ pid: pid_t) -> pid_t
+
 /// Monitors the Meta Muse macOS app (bundle ID: com.meta.endo) specifically via ScreenCaptureKit
 /// per-app audio capture so Musa ONLY stops & lip-syncs when Muse itself speaks (not Gemini or other apps).
 /// Also supports a manual toggle, local HTTP trigger API (:47778), and optional "Any Voice Call" mode.
+///
+/// The per-app capture alone does not keep other apps out: Muse, Gemini and Safari all play through a
+/// `com.apple.WebKit.GPU` helper, and the capture for Muse carried Gemini's voice (2026-12-03). So in
+/// "Muse App Only" mode the capture counts only while Core Audio says a client OWNED BY Muse is playing
+/// (`museAudioState()`); the rule itself lives in MuseOnlyRule.swift and is tested by ./test.sh.
 final class VoiceMonitor: NSObject {
     var onStateChange: ((_ callActive: Bool, _ talkLevel: Double, _ source: String) -> Void)?
     var extraStatusProvider: (() -> String)?
@@ -40,6 +50,9 @@ final class VoiceMonitor: NSObject {
     private var hadSuccessfulCapture = false
     private var lastAudioError: String = ""
     private let audioQueue = DispatchQueue(label: "musa.audio.rms")
+
+    // Core Audio's answer to "is Muse the app that is playing?", refreshed 5 times a second in tick()
+    private var museAudio: MuseAudioState = .unknown
 
     // HTTP trigger listener
     private var httpListener: NWListener?
@@ -198,6 +211,59 @@ final class VoiceMonitor: NSObject {
         return false
     }
 
+    // MARK: - Whose sound is it? (Core Audio client list, matched to its owning app)
+
+    /// Asks Core Audio which processes are playing and whether one of them belongs to Muse.
+    /// A WebKit app's sound comes from a `com.apple.WebKit.GPU` helper whose bundle id is the same for
+    /// every app, so a helper is matched to its app by the process responsible for it, never by name.
+    /// Needs no permission and reads no audio.
+    private func museAudioState() -> MuseAudioState {
+        let musePids = Set(NSWorkspace.shared.runningApplications.filter {
+            $0.bundleIdentifier == "com.meta.endo" || $0.localizedName?.lowercased() == "muse"
+        }.map { $0.processIdentifier })
+        guard !musePids.isEmpty else { return .quiet }
+
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var listAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &listAddress, 0, nil, &size) == noErr, size > 0 else {
+            return .unknown
+        }
+        var clients = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        let listStatus = clients.withUnsafeMutableBytes {
+            AudioObjectGetPropertyData(system, &listAddress, 0, nil, &size, $0.baseAddress!)
+        }
+        guard listStatus == noErr else { return .unknown }
+
+        for client in clients {
+            var pid: pid_t = -1
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            var pidAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyPID,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            guard AudioObjectGetPropertyData(client, &pidAddress, 0, nil, &pidSize, &pid) == noErr, pid > 0 else { continue }
+            guard musePids.contains(pid) || musePids.contains(musaResponsiblePid(pid)) else { continue }
+
+            var playing: UInt32 = 0
+            var playingSize = UInt32(MemoryLayout<UInt32>.size)
+            var playingAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyIsRunningOutput,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            if AudioObjectGetPropertyData(client, &playingAddress, 0, nil, &playingSize, &playing) == noErr, playing != 0 {
+                return .live
+            }
+        }
+        return .quiet
+    }
+
     // MARK: - Tick (30Hz)
 
     private func tick() {
@@ -214,8 +280,17 @@ final class VoiceMonitor: NSObject {
             micActive = isAnyInputDeviceRunning()
         }
 
+        // Whose sound is in the capture? Ask Core Audio 5 times a second (cheap: one short client list).
+        if museOnlyMode && tickCounter % 6 == 0 {
+            museAudio = museAudioState()
+        }
+
         let now = Date()
-        let museRecentlySpoke = capturedMuseApp && now.timeIntervalSince(lastVoiceSpokeTime) < 5.0
+        let museRecentlySpoke = MuseOnlyRule.museSpoke(
+            capturing: capturedMuseApp,
+            audio: museAudio,
+            secondsSinceVoice: now.timeIntervalSince(lastVoiceSpokeTime)
+        )
         let museCallWindow = (tickCounter % 30 == 0) ? isMuseCallWindowOpen() : lastCallWindowOpen
         lastCallWindowOpen = museCallWindow
 
@@ -251,7 +326,7 @@ final class VoiceMonitor: NSObject {
                 let pauseGate = sin(syntheticPhase * 0.23) > -0.35 ? 1.0 : 0.0
                 let syllable = max(0, sin(syntheticPhase * 1.9) * 0.45 + sin(syntheticPhase * 3.7) * 0.35 + sin(syntheticPhase * 0.85) * 0.30)
                 level = pauseGate * min(1.0, syllable * 1.15)
-            } else if audioCaptureRunning {
+            } else if audioCaptureRunning && (!museOnlyMode || MuseOnlyRule.captureDrivesMouth(audio: museAudio)) {
                 // Decay smoothly if no fresh audio packet in 120ms
                 if now.timeIntervalSince(lastVoiceSpokeTime) < 0.22 {
                     level = smoothAudioLevel
@@ -361,7 +436,7 @@ final class VoiceMonitor: NSObject {
                             let museRun = self.isMuseAppRunning()
                             let errSafe = self.lastAudioError.replacingOccurrences(of: "\"", with: "'")
                             let extra = self.extraStatusProvider?() ?? ""
-                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"err\":\"\(errSafe)\"\(extra)}\n"
+                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"museAudio\":\"\(self.museAudio.rawValue)\",\"callWindow\":\(self.lastCallWindowOpen),\"err\":\"\(errSafe)\"\(extra)}\n"
                         }
                         let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                         conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in

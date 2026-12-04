@@ -85,6 +85,27 @@ Trigger Musa from external scripts, iOS Shortcuts, or voice relays:
 
 ---
 
+## How "Trigger: Muse App Only" decides
+
+Musa treats Muse as on a call when either of these is true:
+
+1. Muse shows its call controls ("End call" / "Cancel voice call"). This check needs the Accessibility
+   permission on that Mac; without it, only rule 2 applies there.
+2. The per-app audio capture heard a voice in the last 5 seconds **and** Core Audio says a sound client
+   owned by Muse is playing.
+
+The second half of rule 2 was added on 2026-12-03. The capture for Muse also carried the Gemini app's
+voice, because Muse, Gemini and Safari all play through a `com.apple.WebKit.GPU` helper process with the
+same bundle id. With Muse silent, any of them could start a "call" on every screen. A helper is now
+matched to its app by the process responsible for it (`VoiceMonitor.museAudioState()`).
+
+`curl http://127.0.0.1:47778/status` shows the verdict: `museAudio` is `live`, `quiet` or `unknown`
+(`unknown` = Core Audio gave no client list, and Musa behaves as it did before the check), and
+`callWindow` is rule 1.
+
+The rule is plain code in `src/MuseOnlyRule.swift`. `./test.sh` checks it without audio hardware,
+including the case above and its opposite (real Muse sound must still count).
+
 ## Customizing Your Own Character
 
 Replace the 6 transparent PNG layers in `assets/parts/` (`part_head.png`, `part_torso.png`, `part_arm_left.png`, `part_arm_right.png`, `part_leg_left.png`, `part_leg_right.png`) or adapt `extract_parts.py` to rig your own character art, then re-run `./build.sh`.
