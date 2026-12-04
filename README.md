@@ -105,8 +105,14 @@ matched to its app by the process responsible for it (`VoiceMonitor.museAudioSta
 capture last heard a voice (999 = not since launch). A small `sinceVoice` with `museAudio` `quiet` and
 `call` false is another app talking and Musa correctly ignoring it.
 
-The rule is plain code in `src/MuseOnlyRule.swift`. `./test.sh` checks it without audio hardware,
-including the case above and its opposite (real Muse sound must still count).
+Those four fields say when a call is on, so they are given only to the Mac asking itself: the
+request must come from a loopback address, name `127.0.0.1`, `localhost` or `[::1]` in its Host
+header, and carry no Origin header (`src/StatusAccess.swift`). Another device, or a web page, gets
+`/status` without them. To read them on another Mac, run the `curl` there (for example over `ssh`).
+
+Both rules are plain code (`src/MuseOnlyRule.swift`, `src/StatusAccess.swift`). `./test.sh` checks
+them without audio hardware or a network, including the case above and its opposite (real Muse
+sound must still count).
 
 ## Customizing Your Own Character
 

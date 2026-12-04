@@ -69,6 +69,7 @@ swiftc -O \
     -framework Network \
     "$ROOT/src/Config.swift" \
     "$ROOT/src/MuseOnlyRule.swift" \
+    "$ROOT/src/StatusAccess.swift" \
     "$ROOT/src/VoiceMonitor.swift" \
     "$ROOT/src/WakeWordListener.swift" \
     "$ROOT/src/FleetSync.swift" \

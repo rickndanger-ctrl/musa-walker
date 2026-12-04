@@ -415,6 +415,10 @@ final class VoiceMonitor: NSObject {
                     let firstLine = req.components(separatedBy: "\r\n").first ?? ""
                     let parts = firstLine.components(separatedBy: " ")
                     let path = parts.count > 1 ? parts[1] : "/"
+                    // The call fields of /status are for this Mac only (see StatusAccess).
+                    let callFieldsAllowed = StatusAccess.mayReadCallFields(
+                        remoteIsLoopback: StatusAccess.isLoopback(conn.currentPath?.remoteEndpoint ?? conn.endpoint),
+                        request: req)
 
                     var body = "{\"ok\":true}\n"
                     DispatchQueue.main.async {
@@ -438,9 +442,13 @@ final class VoiceMonitor: NSObject {
                             let museRun = self.isMuseAppRunning()
                             let errSafe = self.lastAudioError.replacingOccurrences(of: "\"", with: "'")
                             let extra = self.extraStatusProvider?() ?? ""
-                            // Seconds since the capture last heard a voice (999 = not since launch); a number, no content
-                            let sinceVoice = String(format: "%.1f", min(999.0, Date().timeIntervalSince(self.lastVoiceSpokeTime)))
-                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"museAudio\":\"\(self.museAudio.rawValue)\",\"callWindow\":\(self.lastCallWindowOpen),\"call\":\(self.lastCallActive),\"sinceVoice\":\(sinceVoice),\"err\":\"\(errSafe)\"\(extra)}\n"
+                            var callFields = ""
+                            if callFieldsAllowed {
+                                // Seconds since the capture last heard a voice (999 = not since launch); a number, no content
+                                let sinceVoice = String(format: "%.1f", min(999.0, Date().timeIntervalSince(self.lastVoiceSpokeTime)))
+                                callFields = ",\"museAudio\":\"\(self.museAudio.rawValue)\",\"callWindow\":\(self.lastCallWindowOpen),\"call\":\(self.lastCallActive),\"sinceVoice\":\(sinceVoice)"
+                            }
+                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive)\(callFields),\"err\":\"\(errSafe)\"\(extra)}\n"
                         }
                         let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                         conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in
