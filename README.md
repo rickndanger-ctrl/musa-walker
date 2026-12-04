@@ -100,8 +100,10 @@ same bundle id. With Muse silent, any of them could start a "call" on every scre
 matched to its app by the process responsible for it (`VoiceMonitor.museAudioState()`).
 
 `curl http://127.0.0.1:47778/status` shows the verdict: `museAudio` is `live`, `quiet` or `unknown`
-(`unknown` = Core Audio gave no client list, and Musa behaves as it did before the check), and
-`callWindow` is rule 1.
+(`unknown` = Core Audio gave no client list, and Musa behaves as it did before the check),
+`callWindow` is rule 1, `call` is the verdict on this Mac, and `sinceVoice` is how many seconds ago the
+capture last heard a voice (999 = not since launch). A small `sinceVoice` with `museAudio` `quiet` and
+`call` false is another app talking and Musa correctly ignoring it.
 
 The rule is plain code in `src/MuseOnlyRule.swift`. `./test.sh` checks it without audio hardware,
 including the case above and its opposite (real Muse sound must still count).

@@ -62,6 +62,7 @@ final class VoiceMonitor: NSObject {
     private var syntheticPhase: Double = 0.0
     private var tickCounter = 0
     private var lastCallWindowOpen = false
+    private var lastCallActive = false   // the last verdict, shown by /status
 
     init(httpPort: UInt16) {
         self.httpPort = httpPort
@@ -337,6 +338,7 @@ final class VoiceMonitor: NSObject {
             }
         }
 
+        lastCallActive = callActive
         onStateChange?(callActive, level, source)
     }
 
@@ -436,7 +438,9 @@ final class VoiceMonitor: NSObject {
                             let museRun = self.isMuseAppRunning()
                             let errSafe = self.lastAudioError.replacingOccurrences(of: "\"", with: "'")
                             let extra = self.extraStatusProvider?() ?? ""
-                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"museAudio\":\"\(self.museAudio.rawValue)\",\"callWindow\":\(self.lastCallWindowOpen),\"err\":\"\(errSafe)\"\(extra)}\n"
+                            // Seconds since the capture last heard a voice (999 = not since launch); a number, no content
+                            let sinceVoice = String(format: "%.1f", min(999.0, Date().timeIntervalSince(self.lastVoiceSpokeTime)))
+                            body = "{\"museOnly\":\(self.museOnlyMode),\"museRunning\":\(museRun),\"preflight\":\(pre),\"axTrusted\":\(ax),\"trackingMuse\":\(self.capturedMuseApp),\"audioCapture\":\(self.audioCaptureRunning),\"manualCall\":\(self.manualCallActive),\"externalCall\":\(self.externalCallActive),\"museAudio\":\"\(self.museAudio.rawValue)\",\"callWindow\":\(self.lastCallWindowOpen),\"call\":\(self.lastCallActive),\"sinceVoice\":\(sinceVoice),\"err\":\"\(errSafe)\"\(extra)}\n"
                         }
                         let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                         conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in
